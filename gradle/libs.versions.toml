@@ -64,6 +64,7 @@ focusApi = "1.4"
 hiddenApiBypass = "6.1"
 benchmark = "1.5.0"
 profileinstaller = "1.4.1"
+pdfboxAndroid = "2.0.27.0"
 
 [libraries]
 nanohttpd = { module = "org.nanohttpd:nanohttpd", version.ref = "nanoHttpd" }
@@ -152,6 +153,7 @@ sh-calvin-reorderable = { module = "sh.calvin.reorderable:reorderable", version.
 androidx-foundation-layout = { group = "androidx.compose.foundation", name = "foundation-layout", version.ref = "foundationLayout" }
 androidx-profileinstaller = { module = "androidx.profileinstaller:profileinstaller", version.ref = "profileinstaller" }
 androidx-benchmark-macro-junit4 = { module = "androidx.benchmark:benchmark-macro-junit4", version.ref = "benchmark" }
+pdfbox-android = { module = "com.tom-roush:pdfbox-android", version.ref = "pdfboxAndroid" }
 
 
 [plugins]

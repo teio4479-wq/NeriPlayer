@@ -1,0 +1,200 @@
+package moe.ouom.neriplayer.audiobook.playback
+
+/*
+ * NeriPlayer - A unified Android player for streaming music and videos from multiple online platforms.
+ * Copyright (C) 2025-2025 NeriPlayer developers
+ * https://github.com/cwuom/NeriPlayer
+ * Modified for local audiobook import and AI TTS playback.
+ *
+ * This software is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This software is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this software.
+ * If not, see <https://www.gnu.org/licenses/>.
+ */
+
+import android.content.Context
+import android.media.MediaPlayer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import moe.ouom.neriplayer.audiobook.audio.LrcTimelineBuilder
+import moe.ouom.neriplayer.audiobook.schema.AudiobookRecord
+import moe.ouom.neriplayer.audiobook.schema.AudiobookSynthesisStatus
+import moe.ouom.neriplayer.audiobook.schema.AudiobookTtsSettings
+import moe.ouom.neriplayer.audiobook.schema.SynthesizedAudioChapter
+import moe.ouom.neriplayer.audiobook.schema.cacheSignature
+import moe.ouom.neriplayer.audiobook.storage.AudiobookRepository
+import moe.ouom.neriplayer.audiobook.storage.AudiobookTtsPreferences
+import moe.ouom.neriplayer.audiobook.tts.CompositeTtsSynthesizer
+import moe.ouom.neriplayer.audiobook.tts.SystemTtsVoiceInfo
+import moe.ouom.neriplayer.core.di.AppContainer
+import moe.ouom.neriplayer.core.player.PlayerManager
+import moe.ouom.neriplayer.data.model.SongItem
+import moe.ouom.neriplayer.data.model.ltw.track.ListenTogetherChannels
+import java.io.File
+import kotlin.math.absoluteValue
+
+class AudiobookPlaybackLauncher private constructor(context: Context) {
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+    val repository = AudiobookRepository(appContext)
+    val ttsPrefs = AudiobookTtsPreferences(appContext)
+    private val synthesizer = CompositeTtsSynthesizer(appContext, AppContainer.sharedOkHttpClient)
+    private val coordinator = AudiobookSynthesisCoordinator(repository, ttsPrefs, synthesizer)
+    private val localServer = AudiobookLocalHttpServer { bookId, chapterIndex, sig ->
+        val settings = ttsPrefs.current()
+        if (sig == settings.cacheSignature()) {
+            coordinator.ensureChapterSynthesized(bookId, chapterIndex, settings, reportUiProgress = true)
+        } else {
+            repository.findCachedChapter(bookId, chapterIndex, sig)
+                ?: coordinator.ensureChapterSynthesized(bookId, chapterIndex, settings, reportUiProgress = true)
+        }
+    }
+
+    @Volatile
+    private var observerStarted = false
+
+    @Volatile
+    private var previewPlayer: MediaPlayer? = null
+
+    val synthesisStatusFlow: StateFlow<AudiobookSynthesisStatus?> = coordinator.synthesisStatusFlow
+
+    suspend fun playChapter(bookId: String, chapterIndex: Int, resumePositionMs: Long = 0L) {
+        ensurePlayerObserverStarted()
+        localServer.ensureStarted()
+        val book = repository.getBook(bookId) ?: return
+        val targetIndex = chapterIndex.coerceIn(0, (book.chapters.size - 1).coerceAtLeast(0))
+        val settings = ttsPrefs.current()
+        val signature = settings.cacheSignature()
+        val synthesized = coordinator.ensureChapterSynthesized(bookId, targetIndex, settings, reportUiProgress = true)
+        val queue = buildBookSongQueue(book, targetIndex, signature, synthesized)
+
+        PlayerManager.playPlaylist(queue, targetIndex)
+        if (resumePositionMs > 0L) {
+            PlayerManager.seekTo(resumePositionMs)
+        }
+        repository.updateReadingProgress(bookId, targetIndex, resumePositionMs)
+        coordinator.scheduleNextChapterPreSynthesis(bookId, targetIndex)
+    }
+
+    suspend fun previewVoice(settings: AudiobookTtsSettings) {
+        val sampleText = "欢迎使用音理播放器有声小说功能，祝您听书愉快。"
+        val previewDir = File(appContext.cacheDir, "audiobook_preview")
+        val file = synthesizer.synthesizePreview(sampleText, settings, previewDir)
+        playPreviewFile(file)
+    }
+
+    suspend fun querySystemVoices(): List<SystemTtsVoiceInfo> = synthesizer.querySystemVoices()
+
+    fun clearSynthesisStatus() = coordinator.clearStatus()
+
+    private fun buildBookSongQueue(
+        book: AudiobookRecord,
+        activeIndex: Int,
+        signature: String,
+        activeSynthesized: SynthesizedAudioChapter
+    ): List<SongItem> {
+        val coverUrl = book.coverFilePath?.let { File(it).toURI().toString() }
+        return book.chapters.map { chapter ->
+            val cached = if (chapter.index == activeIndex) {
+                activeSynthesized
+            } else {
+                repository.findCachedChapter(book.id, chapter.index, signature)
+            }
+            val lyric = cached?.lrcText?.takeIf { it.isNotBlank() }
+                ?: LrcTimelineBuilder.buildFallbackPlainLrc(
+                    repository.readChapterParagraphs(book.id, chapter.index)
+                )
+            val streamUrl = localServer.buildChapterUrl(book.id, chapter.index, signature)
+            val stableNumericId = ("ab:${book.id}:${chapter.index}:$signature".hashCode().toLong().absoluteValue) + 9_000_000_000L
+            SongItem(
+                id = stableNumericId,
+                name = chapter.title,
+                artist = "${book.title} · ${book.author}",
+                album = book.title,
+                albumId = book.id.hashCode().toLong().absoluteValue,
+                durationMs = cached?.durationMs ?: 0L,
+                coverUrl = coverUrl,
+                matchedLyric = lyric,
+                lyricSyncEdited = true,
+                channelId = ListenTogetherChannels.LOCAL,
+                audioId = book.id,
+                subAudioId = chapter.index.toString(),
+                playlistContextId = "$AUDIOBOOK_CONTEXT_PREFIX${book.id}",
+                streamUrl = streamUrl
+            )
+        }
+    }
+
+    private fun ensurePlayerObserverStarted() {
+        if (observerStarted) return
+        observerStarted = true
+        scope.launch {
+            PlayerManager.currentSongFlow.collect { song ->
+                val bookId = song?.playlistContextId
+                    ?.takeIf { it.startsWith(AUDIOBOOK_CONTEXT_PREFIX) }
+                    ?.removePrefix(AUDIOBOOK_CONTEXT_PREFIX)
+                    ?: return@collect
+                val chapterIndex = song.subAudioId?.toIntOrNull() ?: return@collect
+                repository.updateReadingProgress(bookId, chapterIndex, PlayerManager.playbackPositionFlow.value)
+                coordinator.scheduleNextChapterPreSynthesis(bookId, chapterIndex)
+            }
+        }
+        scope.launch {
+            var lastSavedPos = -1L
+            PlayerManager.playbackPositionFlow.collect { pos ->
+                val song = PlayerManager.currentSongFlow.value ?: return@collect
+                val bookId = song.playlistContextId
+                    ?.takeIf { it.startsWith(AUDIOBOOK_CONTEXT_PREFIX) }
+                    ?.removePrefix(AUDIOBOOK_CONTEXT_PREFIX)
+                    ?: return@collect
+                val chapterIndex = song.subAudioId?.toIntOrNull() ?: return@collect
+                if ((pos - lastSavedPos).absoluteValue >= 5_000L) {
+                    lastSavedPos = pos
+                    repository.updateReadingProgress(bookId, chapterIndex, pos)
+                }
+            }
+        }
+    }
+
+    private fun playPreviewFile(file: File) {
+        previewPlayer?.runCatching {
+            stop()
+            release()
+        }
+        val mp = MediaPlayer().apply {
+            setDataSource(file.absolutePath)
+            setOnCompletionListener { player ->
+                runCatching { player.release() }
+                if (previewPlayer === player) previewPlayer = null
+            }
+            prepare()
+            start()
+        }
+        previewPlayer = mp
+    }
+
+    companion object {
+        private const val AUDIOBOOK_CONTEXT_PREFIX = "audiobook:"
+
+        @Volatile
+        private var instance: AudiobookPlaybackLauncher? = null
+
+        fun getInstance(context: Context): AudiobookPlaybackLauncher {
+            return instance ?: synchronized(this) {
+                instance ?: AudiobookPlaybackLauncher(context).also { instance = it }
+            }
+        }
+    }
+}

@@ -110,6 +110,7 @@ import moe.ouom.neriplayer.ui.viewmodel.tab.PlaylistSummary
 import moe.ouom.neriplayer.ui.viewmodel.tab.YouTubeMusicPlaylist
 import moe.ouom.neriplayer.ui.haptic.HapticIconButton
 import moe.ouom.neriplayer.ui.util.currentWindowWidthDp
+import moe.ouom.neriplayer.ui.screen.audiobook.AudiobookLibraryHost
 import moe.ouom.neriplayer.R as AppR
 import moe.ouom.neriplayer.platform.subsonic.repository.ServerAlbum
 import moe.ouom.neriplayer.platform.subsonic.repository.ServerArtist
@@ -117,6 +118,7 @@ import moe.ouom.neriplayer.platform.subsonic.repository.ServerArtist
 /** [storageKey] 是持久化排序用的稳定标识，枚举改名时不能跟着改。 */
 enum class LibraryTab(val labelResId: Int, val storageKey: String) {
     LOCAL(CoreCommonR.string.library_tab_local, "local"),
+    AUDIOBOOK(AppR.string.library_tab_audiobook, "audiobook"),
     FAVORITE(CoreCommonR.string.library_tab_favorite, "favorite"),
     MY_MUSIC(CoreCommonR.string.server_my_music, "my_music"),
     YTMUSIC(CoreCommonR.string.library_tab_youtube_music, "youtube_music"),
@@ -245,6 +247,7 @@ private fun libraryTabDefaultOrder(
     val orderedTabs = if (isInternational && youtubeEnabled) {
         listOf(
             LibraryTab.LOCAL,
+            LibraryTab.AUDIOBOOK,
             LibraryTab.FAVORITE,
             LibraryTab.YTMUSIC,
             LibraryTab.NETEASE,
@@ -254,6 +257,7 @@ private fun libraryTabDefaultOrder(
     } else {
         listOf(
             LibraryTab.LOCAL,
+            LibraryTab.AUDIOBOOK,
             LibraryTab.FAVORITE,
             LibraryTab.NETEASE,
             LibraryTab.YTMUSIC,
@@ -437,16 +441,13 @@ fun LibraryScreen(
     }
     val pullGate = remember { LibraryPullGate() }
     var serverListState by remember { mutableStateOf<LazyListState?>(null) }
-    // 顶部栏折叠判定和重复点击回顶共用同一份「当前列表」
+    var audiobookListState by remember { mutableStateOf<LazyListState?>(null) }
     fun activeListState(): LazyListState? = when (orderedTabs.getOrNull(pagerState.currentPage)) {
         LibraryTab.LOCAL -> localListState
+        LibraryTab.AUDIOBOOK -> audiobookListState
         LibraryTab.FAVORITE -> favoriteListState
         LibraryTab.NETEASE,
-        LibraryTab.NETEASEALBUM -> if (selectedNeteaseCategory == NETEASE_CATEGORY_ALBUM) {
-            neteaseAlbumState
-        } else {
-            neteaseListState
-        }
+        LibraryTab.NETEASEALBUM -> if (selectedNeteaseCategory == NETEASE_CATEGORY_ALBUM) neteaseAlbumState else neteaseListState
         LibraryTab.YTMUSIC -> youtubeMusicListState
         LibraryTab.BILI -> biliListState
         LibraryTab.QQMUSIC -> qqMusicListState
@@ -541,6 +542,7 @@ fun LibraryScreen(
                     pageSpacing = 0.dp
                 ) { page ->
                     when (orderedTabs[page]) {
+                        LibraryTab.AUDIOBOOK -> AudiobookLibraryHost { audiobookListState = it }
                         LibraryTab.MY_MUSIC -> moe.ouom.neriplayer.ui.screen.server.MusicServerScreen(
                             onAlbumClick = onServerAlbumClick,
                             onArtistClick = onServerArtistClick,
@@ -551,27 +553,16 @@ fun LibraryScreen(
                         LibraryTab.LOCAL -> LocalPlaylistList(
                             playlists = localPlaylists,
                             listState = localListState,
-                            onCreate = { name ->
-                                val finalName = name.trim().ifBlank { defaultPlaylistName }
-                                vm.createLocalPlaylist(finalName)
-                            },
+                            onCreate = { vm.createLocalPlaylist(it.trim().ifBlank { defaultPlaylistName }) },
                             onClick = onLocalPlaylistClick,
                             onArtistClick = onLocalArtistClick,
-                            onRename = { playlistId, newName ->
-                                vm.renameLocalPlaylist(playlistId, newName)
-                            },
+                            onRename = vm::renameLocalPlaylist,
                             onDelete = { playlistIds ->
                                 vm.deleteLocalPlaylists(playlistIds) { result ->
-                                    showPlaylistDeleteResultGlobally(
-                                        context = context,
-                                        repository = localPlaylistRepo,
-                                        result = result
-                                    )
+                                    showPlaylistDeleteResultGlobally(context, localPlaylistRepo, result)
                                 }
                             },
-                            onReorder = { order ->
-                                vm.reorderLocalPlaylists(order)
-                            },
+                            onReorder = vm::reorderLocalPlaylists,
                             offlineMode = offlineMode
                         )
 

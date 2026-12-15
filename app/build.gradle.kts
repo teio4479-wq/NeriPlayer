@@ -566,4 +566,7 @@ dependencies {
     // 取主题色
     implementation(libs.androidx.palette.ktx)
 
+    // 文字版 PDF 解析
+    implementation(libs.pdfbox.android)
+
 }

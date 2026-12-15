@@ -1,5 +1,6 @@
 package moe.ouom.neriplayer.ui.screen.tab.library
 
+import moe.ouom.neriplayer.ui.screen.tab.library.LibraryTab.AUDIOBOOK
 import moe.ouom.neriplayer.ui.screen.tab.library.LibraryTab.BILI
 import moe.ouom.neriplayer.ui.screen.tab.library.LibraryTab.FAVORITE
 import moe.ouom.neriplayer.ui.screen.tab.library.LibraryTab.LOCAL
@@ -19,7 +20,7 @@ class LibraryTabOrderTest {
     @Test
     fun `international users see YouTube Music before Netease`() {
         assertEquals(
-            listOf(LOCAL, FAVORITE, YTMUSIC, NETEASE, BILI, MY_MUSIC),
+            listOf(LOCAL, AUDIOBOOK, FAVORITE, YTMUSIC, NETEASE, BILI, MY_MUSIC),
             libraryTabDisplayOrder(isInternational = true, youtubeEnabled = true)
         )
     }
@@ -27,14 +28,14 @@ class LibraryTabOrderTest {
     @Test
     fun `domestic users see Netease before YouTube Music`() {
         assertEquals(
-            listOf(LOCAL, FAVORITE, NETEASE, YTMUSIC, BILI, MY_MUSIC),
+            listOf(LOCAL, AUDIOBOOK, FAVORITE, NETEASE, YTMUSIC, BILI, MY_MUSIC),
             libraryTabDisplayOrder(isInternational = false, youtubeEnabled = true)
         )
     }
 
     @Test
     fun `disabled YouTube removes its tab for every region`() {
-        val expected = listOf(LOCAL, FAVORITE, NETEASE, BILI, MY_MUSIC)
+        val expected = listOf(LOCAL, AUDIOBOOK, FAVORITE, NETEASE, BILI, MY_MUSIC)
 
         assertEquals(expected, libraryTabDisplayOrder(isInternational = true, youtubeEnabled = false))
         assertEquals(expected, libraryTabDisplayOrder(isInternational = false, youtubeEnabled = false))
@@ -43,7 +44,7 @@ class LibraryTabOrderTest {
     @Test
     fun `saved order goes first and tabs it does not know keep their default order`() {
         assertEquals(
-            listOf(FAVORITE, BILI, LOCAL, NETEASE, YTMUSIC, MY_MUSIC),
+            listOf(FAVORITE, BILI, LOCAL, AUDIOBOOK, NETEASE, YTMUSIC, MY_MUSIC),
             libraryTabDisplayOrder(
                 isInternational = false,
                 youtubeEnabled = true,
@@ -55,7 +56,7 @@ class LibraryTabOrderTest {
     @Test
     fun `saved order drops YouTube Music while it is disabled`() {
         assertEquals(
-            listOf(BILI, LOCAL, FAVORITE, NETEASE, MY_MUSIC),
+            listOf(BILI, LOCAL, AUDIOBOOK, FAVORITE, NETEASE, MY_MUSIC),
             libraryTabDisplayOrder(
                 isInternational = true,
                 youtubeEnabled = false,
@@ -66,7 +67,7 @@ class LibraryTabOrderTest {
 
     @Test
     fun `reordering with YouTube disabled keeps its saved slot`() {
-        val saved = listOf("youtube_music", "local", "favorite", "netease", "bilibili", "my_music")
+        val saved = listOf("youtube_music", "local", "audiobook", "favorite", "netease", "bilibili", "my_music")
         val visible = libraryTabDisplayOrder(isInternational = false, youtubeEnabled = false, customOrder = saved)
 
         val reordered = libraryTabOrderAfterReorder(
@@ -75,7 +76,7 @@ class LibraryTabOrderTest {
             reorderedVisibleTabs = listOf(FAVORITE) + (visible - FAVORITE)
         )
 
-        assertEquals(listOf("youtube_music", "favorite", "local", "netease", "bilibili", "my_music"), reordered)
+        assertEquals(listOf("youtube_music", "favorite", "local", "audiobook", "netease", "bilibili", "my_music"), reordered)
     }
 
     @Test
@@ -113,7 +114,7 @@ class LibraryTabOrderTest {
 
     @Test
     fun `local tabs and a missing tab are not refreshable`() {
-        listOf(LOCAL, FAVORITE, QQMUSIC, MY_MUSIC, null).forEach { tab ->
+        listOf(LOCAL, AUDIOBOOK, FAVORITE, QQMUSIC, MY_MUSIC, null).forEach { tab ->
             assertFalse("$tab should not be refreshable", tab.isRefreshable())
         }
     }
