@@ -123,19 +123,25 @@ internal object NovelTextCleaner {
         }
     }
 
+    private data class HeadingSplitResult(
+        val chapters: List<ParsedNovelChapter>,
+        val matchedExplicitHeading: Boolean
+    )
+
     fun splitIntoChapters(rawText: String, fallbackBookTitle: String): List<ParsedNovelChapter> {
         val lines = splitParagraphs(rawText)
         if (lines.isEmpty()) return emptyList()
-        val chapters = collectHeadingChapters(lines)
-        if (chapters.size >= 2 || (chapters.size == 1 && chapterHeadingRegex.matches(chapters.first().title))) {
-            return chapters
+        val headingResult = collectHeadingChapters(lines)
+        if (headingResult.matchedExplicitHeading && headingResult.chapters.isNotEmpty()) {
+            return headingResult.chapters
         }
         return splitByParagraphSize(lines, fallbackBookTitle)
     }
 
-    private fun collectHeadingChapters(lines: List<String>): List<ParsedNovelChapter> {
+    private fun collectHeadingChapters(lines: List<String>): HeadingSplitResult {
         val result = mutableListOf<ParsedNovelChapter>()
         var currentTitle: String? = null
+        var matchedExplicitHeading = false
         val buffer = mutableListOf<String>()
 
         fun flushChapter() {
@@ -153,12 +159,13 @@ internal object NovelTextCleaner {
             if (line.length <= 60 && chapterHeadingRegex.matches(line)) {
                 flushChapter()
                 currentTitle = line
+                matchedExplicitHeading = true
             } else {
                 buffer += line
             }
         }
         flushChapter()
-        return result
+        return HeadingSplitResult(result, matchedExplicitHeading)
     }
 
     private fun splitByParagraphSize(

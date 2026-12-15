@@ -21,13 +21,11 @@ package moe.ouom.neriplayer.audiobook.parser
  * If not, see <https://www.gnu.org/licenses/>.
  */
 
+import moe.ouom.neriplayer.audiobook.parser.XmlDomSupport.allElements
+import moe.ouom.neriplayer.audiobook.parser.XmlDomSupport.localTagName
 import moe.ouom.neriplayer.audiobook.schema.NovelFormat
-import org.xmlpull.v1.XmlPullParser
-import org.xmlpull.v1.XmlPullParserFactory
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import java.io.StringReader
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipInputStream
@@ -106,19 +104,16 @@ internal object EpubNovelParser {
     }
 
     private fun findOpfPath(entries: Map<String, ByteArray>): String? {
-        val container = entries["META-INF/container.xml"] ?: return entries.keys.firstOrNull { it.endsWith(".opf") }
-        val parser = newXmlParser(String(container, StandardCharsets.UTF_8))
-        while (parser.next() != XmlPullParser.END_DOCUMENT) {
-            if (parser.eventType == XmlPullParser.START_TAG && parser.name.equals("rootfile", ignoreCase = true)) {
-                val path = parser.getAttributeValue(null, "full-path")
-                if (!path.isNullOrBlank()) return path.trimStart('/')
-            }
-        }
-        return entries.keys.firstOrNull { it.endsWith(".opf") }
+        val container = entries["META-INF/container.xml"]
+            ?: return entries.keys.firstOrNull { it.endsWith(".opf") }
+        val doc = XmlDomSupport.parseXmlDocument(String(container, StandardCharsets.UTF_8))
+        val rootfile = doc.allElements().firstOrNull { it.localTagName() == "rootfile" }
+        val path = rootfile?.getAttribute("full-path")?.trimStart('/')
+        return path?.takeIf { it.isNotBlank() } ?: entries.keys.firstOrNull { it.endsWith(".opf") }
     }
 
     private fun parseOpfPackage(xml: String): OpfPackage {
-        val parser = newXmlParser(xml)
+        val doc = XmlDomSupport.parseXmlDocument(xml)
         var title = ""
         var author = ""
         var coverId: String? = null
@@ -126,29 +121,30 @@ internal object EpubNovelParser {
         var ncxId: String? = null
         val manifest = linkedMapOf<String, String>()
         val spine = mutableListOf<String>()
-        while (parser.next() != XmlPullParser.END_DOCUMENT) {
-            if (parser.eventType != XmlPullParser.START_TAG) continue
-            val localName = parser.name.substringAfter(':').lowercase()
-            when (localName) {
-                "title" -> if (title.isBlank()) title = parser.nextText().trim()
-                "creator" -> if (author.isBlank()) author = parser.nextText().trim()
-                "meta" -> if (parser.getAttributeValue(null, "name") == "cover") {
-                    coverId = parser.getAttributeValue(null, "content")
+
+        for (el in doc.allElements()) {
+            when (el.localTagName()) {
+                "title" -> if (title.isBlank()) title = el.textContent.orEmpty().trim()
+                "creator" -> if (author.isBlank()) author = el.textContent.orEmpty().trim()
+                "meta" -> if (el.getAttribute("name") == "cover") {
+                    coverId = el.getAttribute("content").takeIf { it.isNotBlank() }
                 }
                 "item" -> {
-                    val id = parser.getAttributeValue(null, "id").orEmpty()
-                    val href = parser.getAttributeValue(null, "href").orEmpty()
-                    val mediaType = parser.getAttributeValue(null, "media-type").orEmpty()
-                    val props = parser.getAttributeValue(null, "properties").orEmpty()
+                    val id = el.getAttribute("id")
+                    val href = el.getAttribute("href")
+                    val mediaType = el.getAttribute("media-type")
+                    val props = el.getAttribute("properties")
                     if (id.isNotBlank() && href.isNotBlank()) manifest[id] = href
                     if ("cover-image" in props.split(' ') && href.isNotBlank()) coverHrefFromProperty = href
-                    if (mediaType == "application/x-dtbncx+xml") ncxId = id
+                    if (mediaType == "application/x-dtbncx+xml" && id.isNotBlank()) ncxId = id
                 }
                 "itemref" -> {
-                    val idRef = parser.getAttributeValue(null, "idref")
-                    if (!idRef.isNullOrBlank()) spine += idRef
+                    val idRef = el.getAttribute("idref")
+                    if (idRef.isNotBlank()) spine += idRef
                 }
-                "spine" -> if (ncxId == null) ncxId = parser.getAttributeValue(null, "toc")
+                "spine" -> if (ncxId == null) {
+                    ncxId = el.getAttribute("toc").takeIf { it.isNotBlank() }
+                }
             }
         }
         val coverHref = coverHrefFromProperty ?: coverId?.let { manifest[it] }
@@ -164,23 +160,24 @@ internal object EpubNovelParser {
         val ncxBytes = entries[resolvedPath] ?: return emptyMap()
         val ncxDir = resolvedPath.substringBeforeLast('/', "")
         val titles = linkedMapOf<String, String>()
-        val parser = newXmlParser(String(ncxBytes, StandardCharsets.UTF_8))
-        var pendingLabel = ""
-        var inLabelText = false
-        while (parser.next() != XmlPullParser.END_DOCUMENT) {
-            when (parser.eventType) {
-                XmlPullParser.START_TAG -> {
-                    val tag = parser.name.substringAfter(':').lowercase()
-                    if (tag == "text") inLabelText = true
-                    if (tag == "content") {
-                        val src = parser.getAttributeValue(null, "src")?.substringBefore('#')
-                        if (!src.isNullOrBlank() && pendingLabel.isNotBlank()) {
-                            titles.putIfAbsent(resolveRelativePath(ncxDir, src), pendingLabel)
-                        }
+        val doc = XmlDomSupport.parseXmlDocument(String(ncxBytes, StandardCharsets.UTF_8))
+
+        for (navPoint in doc.allElements().filter { it.localTagName() == "navpoint" }) {
+            val nodes = navPoint.getElementsByTagName("*")
+            var labelText = ""
+            var contentSrc = ""
+            for (i in 0 until nodes.length) {
+                val child = nodes.item(i)
+                when (child.localTagName()) {
+                    "text" -> if (labelText.isBlank()) labelText = child.textContent.orEmpty().trim()
+                    "content" -> if (contentSrc.isBlank()) {
+                        contentSrc = child.attributes?.getNamedItem("src")?.nodeValue
+                            ?.substringBefore('#').orEmpty()
                     }
                 }
-                XmlPullParser.TEXT -> if (inLabelText) pendingLabel = parser.text.trim()
-                XmlPullParser.END_TAG -> if (parser.name.substringAfter(':').lowercase() == "text") inLabelText = false
+            }
+            if (labelText.isNotBlank() && contentSrc.isNotBlank()) {
+                titles.putIfAbsent(resolveRelativePath(ncxDir, contentSrc), labelText)
             }
         }
         return titles
@@ -228,10 +225,5 @@ internal object EpubNovelParser {
         return runCatching {
             URI(combined).normalize().path.trimStart('/')
         }.getOrDefault(combined)
-    }
-
-    private fun newXmlParser(content: String): XmlPullParser {
-        val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
-        return factory.newPullParser().apply { setInput(StringReader(content)) }
     }
 }

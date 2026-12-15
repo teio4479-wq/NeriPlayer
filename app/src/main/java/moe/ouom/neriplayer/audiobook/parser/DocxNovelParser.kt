@@ -21,12 +21,13 @@ package moe.ouom.neriplayer.audiobook.parser
  * If not, see <https://www.gnu.org/licenses/>.
  */
 
+import moe.ouom.neriplayer.audiobook.parser.XmlDomSupport.allElements
+import moe.ouom.neriplayer.audiobook.parser.XmlDomSupport.localTagName
 import moe.ouom.neriplayer.audiobook.schema.NovelFormat
-import org.xmlpull.v1.XmlPullParser
-import org.xmlpull.v1.XmlPullParserFactory
+import org.w3c.dom.Element
+import org.w3c.dom.Node
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import java.io.StringReader
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipInputStream
 
@@ -71,44 +72,43 @@ internal object DocxNovelParser {
     }
 
     private fun parseParagraphs(xml: String): List<DocxParagraph> {
-        val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
-        val parser = factory.newPullParser().apply { setInput(StringReader(xml)) }
+        val doc = XmlDomSupport.parseXmlDocument(xml)
         val paragraphs = mutableListOf<DocxParagraph>()
-        val currentText = StringBuilder()
-        var isHeading = false
-        var insideTextTag = false
-
-        while (parser.next() != XmlPullParser.END_DOCUMENT) {
-            when (parser.eventType) {
-                XmlPullParser.START_TAG -> when (parser.name.substringAfter(':')) {
-                    "p" -> {
-                        currentText.clear()
-                        isHeading = false
-                    }
-                    "pStyle" -> {
-                        val style = parser.getAttributeValue(null, "w:val")
-                            ?: parser.getAttributeValue(null, "val")
-                            ?: ""
-                        if (style.startsWith("Heading", ignoreCase = true) || style.contains("标题")) {
-                            isHeading = true
-                        }
-                    }
-                    "t" -> insideTextTag = true
-                    "br" -> currentText.append('\n')
-                }
-                XmlPullParser.TEXT -> if (insideTextTag) currentText.append(parser.text)
-                XmlPullParser.END_TAG -> when (parser.name.substringAfter(':')) {
-                    "t" -> insideTextTag = false
-                    "p" -> {
-                        val line = currentText.toString().trim()
-                        if (line.isNotEmpty()) {
-                            paragraphs += DocxParagraph(line, isHeading)
-                        }
-                    }
-                }
+        for (pEl in doc.allElements().filter { it.localTagName() == "p" }) {
+            var isHeading = false
+            val textBuf = StringBuilder()
+            collectParagraphContent(pEl, textBuf) { heading ->
+                if (heading) isHeading = true
+            }
+            val line = textBuf.toString().trim()
+            if (line.isNotEmpty()) {
+                paragraphs += DocxParagraph(line, isHeading)
             }
         }
         return paragraphs
+    }
+
+    private fun collectParagraphContent(
+        node: Node,
+        out: StringBuilder,
+        onHeading: (Boolean) -> Unit
+    ) {
+        if (node is Element) {
+            when (node.localTagName()) {
+                "pstyle" -> {
+                    val style = node.getAttribute("w:val").ifBlank { node.getAttribute("val") }
+                    if (style.startsWith("Heading", ignoreCase = true) || style.contains("标题")) {
+                        onHeading(true)
+                    }
+                }
+                "t" -> out.append(node.textContent.orEmpty())
+                "br" -> out.append('\n')
+            }
+        }
+        val children = node.childNodes
+        for (i in 0 until children.length) {
+            collectParagraphContent(children.item(i), out, onHeading)
+        }
     }
 
     private fun buildChapters(

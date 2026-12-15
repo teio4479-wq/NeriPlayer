@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-debug-apk:
@@ -34,7 +34,10 @@ jobs:
       - name: Assemble Debug APK and Run Audiobook Unit Tests
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest --tests "moe.ouom.neriplayer.audiobook.*" :app:assembleDebug --stacktrace
+          ./gradlew :app:testDebugUnitTest \
+            --tests "moe.ouom.neriplayer.audiobook.*" \
+            --tests "moe.ouom.neriplayer.ui.screen.tab.library.LibraryTabOrderTest" \
+            :app:assembleDebug --stacktrace
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v6
@@ -42,3 +45,50 @@ jobs:
           name: NeriPlayer-audiobook-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Publish Preview Release APK
+        if: github.repository != 'cwuom/NeriPlayer'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          apk_path="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)"
+          if [[ -z "$apk_path" ]]; then
+            echo "No debug APK found" >&2
+            exit 1
+          fi
+          mkdir -p build/release-audiobook
+          out_apk="build/release-audiobook/NeriPlayer-Audiobook-Preview-debug.apk"
+          cp "$apk_path" "$out_apk"
+          (cd build/release-audiobook && sha256sum NeriPlayer-Audiobook-Preview-debug.apk > SHA256SUMS.txt)
+
+          notes_file="build/release-audiobook/release-notes.md"
+          cat <<'EOF' > "$notes_file"
+          > 本版本为基于 [cwuom/NeriPlayer](https://github.com/cwuom/NeriPlayer) 的个人自用 Fork 实验构建（严格遵守 **GPL-3.0** 协议），新增多格式小说原件导入与 AI 语音有声朗读功能。
+          > 包名为 `moe.ouom.neriplayer.debug`，可与原版正式版 NeriPlayer 独立共存，不会覆盖原有数据。
+
+          ### 新增体验要点
+          - 支持导入 `TXT`（自动识别 UTF-8 / UTF-16 / GB18030）、`EPUB`、文字版 `PDF`、`DOCX`、`Markdown`、`HTML`
+          - 内置微软 Edge 经典中文音色（云希、晓晓、云健、云扬等）+ 系统离线 TTS 兜底 + 自定义 HTTP TTS 接口
+          - 复用 Media3 后台播放、倍速、定时关闭与歌词页实时同步高亮/点击段落跳转
+          EOF
+
+          if gh release view audiobook-preview --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload audiobook-preview \
+              "$out_apk" \
+              build/release-audiobook/SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+            gh release edit audiobook-preview \
+              --repo "$GITHUB_REPOSITORY" \
+              --notes-file "$notes_file"
+          else
+            gh release create audiobook-preview \
+              "$out_apk" \
+              build/release-audiobook/SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" \
+              --prerelease \
+              --target feat/audiobook-tts \
+              --title "NeriPlayer Audiobook Preview (有声小说实验版)" \
+              --notes-file "$notes_file"
+          fi
