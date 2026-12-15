@@ -1,6 +1,9 @@
 name: Build Audiobook Debug APK
 
 on:
+  push:
+    branches:
+      - feat/audiobook-tts
   workflow_dispatch:
 
 permissions:
