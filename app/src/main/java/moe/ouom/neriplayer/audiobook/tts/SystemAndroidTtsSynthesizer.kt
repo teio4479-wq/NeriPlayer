@@ -22,6 +22,7 @@ package moe.ouom.neriplayer.audiobook.tts
  */
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -50,6 +51,10 @@ internal class SystemAndroidTtsSynthesizer(
     private val context: Context
 ) : TtsSynthesizer {
     private val ttsMutex = Mutex()
+    private val callbacks = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+
+    @Volatile
+    private var cachedTts: TextToSpeech? = null
 
     override suspend fun synthesizeChapter(
         chapterTitle: String,
@@ -59,43 +64,44 @@ internal class SystemAndroidTtsSynthesizer(
         fileBaseName: String,
         onProgress: (Float) -> Unit
     ): SynthesizedAudioChapter = ttsMutex.withLock {
-        withContext(Dispatchers.IO) {
-            val lines = buildList {
-                if (chapterTitle.isNotBlank()) add(chapterTitle)
-                addAll(paragraphs.map { it.trim() }.filter { it.isNotEmpty() })
-            }
-            if (lines.isEmpty()) throw TtsSynthesisException("章节正文为空")
+        val lines = buildList {
+            if (chapterTitle.isNotBlank()) add(chapterTitle)
+            addAll(paragraphs.map { it.trim() }.filter { it.isNotEmpty() })
+        }
+        if (lines.isEmpty()) throw TtsSynthesisException("章节正文为空")
 
-            val chunks = LrcTimelineBuilder.splitIntoSynthesisChunks(lines, maxCharsPerChunk = 300)
-            val tempDir = File(outputDir, "tmp_$fileBaseName").apply { mkdirs() }
-            val tempFiles = mutableListOf<File>()
-            val timedLines = mutableListOf<TimedTextLine>()
-            var elapsedMs = 0L
+        val chunks = LrcTimelineBuilder.splitIntoSynthesisChunks(lines, maxCharsPerChunk = 300)
+        val tempDir = File(outputDir, "tmp_$fileBaseName")
+        withContext(Dispatchers.IO) { tempDir.mkdirs() }
+        val tempFiles = mutableListOf<File>()
+        val timedLines = mutableListOf<TimedTextLine>()
+        var elapsedMs = 0L
 
-            withInitializedTts(settings) { tts, callbacks ->
-                try {
-                    chunks.forEachIndexed { idx, chunk ->
-                        val wavFile = File(tempDir, "part_$idx.wav")
-                        synthesizeToFileAwait(tts, callbacks, chunk.combinedText, wavFile)
-                        val durMs = AudioSegmentMerger.readWavDurationMs(wavFile).coerceAtLeast(250L)
-                        tempFiles += wavFile
-                        timedLines += LrcTimelineBuilder.distributeChunkTimeline(chunk.lines, elapsedMs, durMs)
-                        elapsedMs += durMs
-                        onProgress((idx + 1).toFloat() / chunks.size.toFloat())
-                    }
-                    val finalFile = File(outputDir, "$fileBaseName.wav")
-                    val totalDurationMs = AudioSegmentMerger.mergeWavSegments(tempFiles, finalFile)
-                        .coerceAtLeast(elapsedMs)
-                    SynthesizedAudioChapter(
-                        audioFile = finalFile,
-                        mimeType = "audio/wav",
-                        durationMs = totalDurationMs,
-                        lrcText = LrcTimelineBuilder.buildFromTimedLines(timedLines)
-                    )
-                } finally {
-                    tempDir.deleteRecursively()
+        val tts = ensureInitializedMain(settings)
+        try {
+            chunks.forEachIndexed { idx, chunk ->
+                val wavFile = File(tempDir, "part_$idx.wav")
+                synthesizeToFileAwait(tts, chunk.combinedText, wavFile)
+                val durMs = withContext(Dispatchers.IO) {
+                    AudioSegmentMerger.readWavDurationMs(wavFile).coerceAtLeast(250L)
                 }
+                tempFiles += wavFile
+                timedLines += LrcTimelineBuilder.distributeChunkTimeline(chunk.lines, elapsedMs, durMs)
+                elapsedMs += durMs
+                onProgress((idx + 1).toFloat() / chunks.size.toFloat())
             }
+            val finalFile = File(outputDir, "$fileBaseName.wav")
+            val totalDurationMs = withContext(Dispatchers.IO) {
+                AudioSegmentMerger.mergeWavSegments(tempFiles, finalFile).coerceAtLeast(elapsedMs)
+            }
+            SynthesizedAudioChapter(
+                audioFile = finalFile,
+                mimeType = "audio/wav",
+                durationMs = totalDurationMs,
+                lrcText = LrcTimelineBuilder.buildFromTimedLines(timedLines)
+            )
+        } finally {
+            withContext(Dispatchers.IO) { tempDir.deleteRecursively() }
         }
     }
 
@@ -104,91 +110,145 @@ internal class SystemAndroidTtsSynthesizer(
         settings: AudiobookTtsSettings,
         outputDir: File
     ): File = ttsMutex.withLock {
-        withContext(Dispatchers.IO) {
-            outputDir.mkdirs()
-            val outFile = File(outputDir, "preview_system.wav")
-            withInitializedTts(settings) { tts, callbacks ->
-                synthesizeToFileAwait(tts, callbacks, previewText, outFile)
-            }
-            outFile
+        withContext(Dispatchers.IO) { outputDir.mkdirs() }
+        val outFile = File(outputDir, "preview_system.wav")
+        val tts = ensureInitializedMain(settings)
+        synthesizeToFileAwait(tts, previewText, outFile)
+        outFile
+    }
+
+    suspend fun speakDirectPreview(
+        previewText: String,
+        settings: AudiobookTtsSettings
+    ) = ttsMutex.withLock {
+        val tts = ensureInitializedMain(settings)
+        val utteranceId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<Unit>()
+        callbacks[utteranceId] = deferred
+        val enqueueResult = withContext(Dispatchers.Main) {
+            tts.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            tts.speak(previewText, TextToSpeech.QUEUE_FLUSH, Bundle(), utteranceId)
+        }
+        if (enqueueResult != TextToSpeech.SUCCESS) {
+            callbacks.remove(utteranceId)
+            throw TtsSynthesisException("系统 TTS 直接播报失败 (code=$enqueueResult)")
+        }
+        try {
+            withTimeout(20_000L) { deferred.await() }
+        } finally {
+            callbacks.remove(utteranceId)
+        }
+    }
+
+    fun stopSpeaking() {
+        cachedTts?.let { tts ->
+            runCatching { tts.stop() }
         }
     }
 
     suspend fun queryInstalledChineseVoices(): List<SystemTtsVoiceInfo> = ttsMutex.withLock {
-        withContext(Dispatchers.IO) {
-            runCatching {
-                withInitializedTts(AudiobookTtsSettings()) { tts, _ ->
-                    tts.voices.orEmpty()
-                        .filter { voice ->
-                            val lang = voice.locale?.language.orEmpty().lowercase()
-                            lang == "zh" || lang == "cmn" || lang == "yue"
-                        }
-                        .sortedBy { it.name }
-                        .map { voice ->
-                            SystemTtsVoiceInfo(
-                                name = voice.name,
-                                localeLabel = voice.locale?.displayName ?: "中文"
-                            )
-                        }
-                }
-            }.getOrDefault(emptyList())
-        }
-    }
-
-    private suspend fun <T> withInitializedTts(
-        settings: AudiobookTtsSettings,
-        block: suspend (TextToSpeech, ConcurrentHashMap<String, CompletableDeferred<Unit>>) -> T
-    ): T {
-        val initDeferred = CompletableDeferred<Int>()
-        val callbacks = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
-        var ttsInstance: TextToSpeech? = null
-        ttsInstance = TextToSpeech(context.applicationContext) { status ->
-            initDeferred.complete(status)
-        }
-        return try {
-            val status = withTimeout(10_000L) { initDeferred.await() }
-            if (status != TextToSpeech.SUCCESS) {
-                throw TtsSynthesisException("系统 TTS 初始化失败 (status=$status)")
-            }
-            ttsInstance.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) = Unit
-                override fun onDone(utteranceId: String?) {
-                    utteranceId?.let { callbacks.remove(it)?.complete(Unit) }
-                }
-
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    utteranceId?.let {
-                        callbacks.remove(it)?.completeExceptionally(TtsSynthesisException("系统 TTS 合成失败"))
+        runCatching {
+            val tts = ensureInitializedMain(AudiobookTtsSettings())
+            withContext(Dispatchers.Main) {
+                tts.voices.orEmpty()
+                    .filter { voice ->
+                        val lang = voice.locale?.language.orEmpty().lowercase(Locale.ROOT)
+                        lang == "zh" || lang == "cmn" || lang == "yue"
                     }
-                }
-
-                override fun onError(utteranceId: String?, errorCode: Int) {
-                    utteranceId?.let {
-                        callbacks.remove(it)?.completeExceptionally(
-                            TtsSynthesisException("系统 TTS 合成失败 (code=$errorCode)")
+                    .sortedBy { it.name }
+                    .map { voice ->
+                        SystemTtsVoiceInfo(
+                            name = voice.name,
+                            localeLabel = voice.locale?.displayName ?: "中文"
                         )
                     }
-                }
-            })
-            configureTtsVoice(ttsInstance, settings)
-            block(ttsInstance, callbacks)
-        } finally {
-            runCatching { ttsInstance.stop() }
-            runCatching { ttsInstance.shutdown() }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private suspend fun ensureInitializedMain(settings: AudiobookTtsSettings): TextToSpeech {
+        val existing = cachedTts
+        if (existing != null) {
+            withContext(Dispatchers.Main) { configureTtsVoice(existing, settings) }
+            return existing
         }
+
+        val initDeferred = CompletableDeferred<Int>()
+        val created = withContext(Dispatchers.Main) {
+            lateinit var holder: TextToSpeech
+            holder = TextToSpeech(context.applicationContext) { status ->
+                initDeferred.complete(status)
+            }
+            holder
+        }
+
+        val status = try {
+            withTimeout(12_000L) { initDeferred.await() }
+        } catch (t: Throwable) {
+            withContext(Dispatchers.Main) { runCatching { created.shutdown() } }
+            throw TtsSynthesisException("系统 TTS 服务响应超时，请确认系统已安装或启用文字转语音引擎", t)
+        }
+
+        if (status != TextToSpeech.SUCCESS) {
+            withContext(Dispatchers.Main) { runCatching { created.shutdown() } }
+            throw TtsSynthesisException("系统 TTS 初始化失败 (status=$status)，请在系统设置中检查语音引擎")
+        }
+
+        withContext(Dispatchers.Main) {
+            attachProgressListener(created)
+            configureTtsVoice(created, settings)
+        }
+        cachedTts = created
+        return created
+    }
+
+    private fun attachProgressListener(tts: TextToSpeech) {
+        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) = Unit
+            override fun onDone(utteranceId: String?) {
+                utteranceId?.let { callbacks.remove(it)?.complete(Unit) }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                utteranceId?.let {
+                    callbacks.remove(it)?.completeExceptionally(TtsSynthesisException("系统 TTS 合成失败"))
+                }
+            }
+
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                utteranceId?.let {
+                    callbacks.remove(it)?.completeExceptionally(
+                        TtsSynthesisException("系统 TTS 合成失败 (code=$errorCode)")
+                    )
+                }
+            }
+        })
     }
 
     private fun configureTtsVoice(tts: TextToSpeech, settings: AudiobookTtsSettings) {
+        val voices = runCatching { tts.voices.orEmpty() }.getOrDefault(emptySet())
         val selectedVoice = settings.systemVoiceName
             .takeIf { it.isNotBlank() }
-            ?.let { target -> tts.voices?.firstOrNull { it.name == target } }
+            ?.let { target -> voices.firstOrNull { it.name == target } }
         if (selectedVoice != null) {
             tts.voice = selectedVoice
         } else {
-            val result = tts.setLanguage(Locale.SIMPLIFIED_CHINESE)
-            if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                tts.language = Locale.CHINESE
+            val locales = listOf(Locale.SIMPLIFIED_CHINESE, Locale.CHINA, Locale.CHINESE, Locale.getDefault())
+            val supported = locales.firstOrNull { locale ->
+                val res = runCatching { tts.setLanguage(locale) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+                res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
+            }
+            if (supported == null) {
+                voices.firstOrNull { voice ->
+                    val lang = voice.locale?.language.orEmpty().lowercase(Locale.ROOT)
+                    lang == "zh" || lang == "cmn"
+                }?.let { tts.voice = it }
             }
         }
         tts.setSpeechRate(settings.speechRate.coerceIn(0.5f, 2.0f))
@@ -197,21 +257,34 @@ internal class SystemAndroidTtsSynthesizer(
 
     private suspend fun synthesizeToFileAwait(
         tts: TextToSpeech,
-        callbacks: ConcurrentHashMap<String, CompletableDeferred<Unit>>,
         text: String,
         targetFile: File
     ) {
+        withContext(Dispatchers.IO) {
+            targetFile.parentFile?.mkdirs()
+            if (targetFile.exists()) targetFile.delete()
+        }
         val utteranceId = UUID.randomUUID().toString()
         val deferred = CompletableDeferred<Unit>()
         callbacks[utteranceId] = deferred
-        val code = tts.synthesizeToFile(text, Bundle(), targetFile, utteranceId)
+        val code = withContext(Dispatchers.Main) {
+            tts.synthesizeToFile(text, Bundle(), targetFile, utteranceId)
+        }
         if (code != TextToSpeech.SUCCESS) {
             callbacks.remove(utteranceId)
-            throw TtsSynthesisException("系统 TTS 请求入队失败 (code=$code)")
+            throw TtsSynthesisException("系统 TTS 合成入队失败 (code=$code)")
         }
-        withTimeout(30_000L) { deferred.await() }
-        if (!targetFile.exists() || targetFile.length() == 0L) {
-            throw TtsSynthesisException("系统 TTS 未生成有效音频文件")
+        try {
+            withTimeout(30_000L) { deferred.await() }
+        } finally {
+            callbacks.remove(utteranceId)
+        }
+        val validDurationMs = withContext(Dispatchers.IO) {
+            if (!targetFile.exists() || targetFile.length() <= 44L) 0L
+            else AudioSegmentMerger.readWavDurationMs(targetFile)
+        }
+        if (validDurationMs <= 0L) {
+            throw TtsSynthesisException("系统 TTS 未生成有效音频内容，请检查系统语音数据包")
         }
     }
 }

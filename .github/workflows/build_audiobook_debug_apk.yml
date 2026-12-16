@@ -34,9 +34,12 @@ jobs:
       - name: Assemble Debug APK and Run Audiobook Unit Tests
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest \
-            --tests "moe.ouom.neriplayer.audiobook.*" \
-            --tests "moe.ouom.neriplayer.ui.screen.tab.library.LibraryTabOrderTest" \
+          ./gradlew \
+            :network:testDebugUnitTest --tests "*DynamicProxySelectorTest*" \
+            :playback:runtime:testDebugUnitTest --tests "*PlaybackMediaItemFactoryTest*" \
+            :app:testDebugUnitTest \
+              --tests "moe.ouom.neriplayer.audiobook.*" \
+              --tests "moe.ouom.neriplayer.ui.screen.tab.library.LibraryTabOrderTest" \
             :app:assembleDebug --stacktrace
 
       - name: Upload Debug APK
@@ -67,10 +70,11 @@ jobs:
           > 本版本为基于 [cwuom/NeriPlayer](https://github.com/cwuom/NeriPlayer) 的个人自用 Fork 实验构建（严格遵守 **GPL-3.0** 协议），新增多格式小说原件导入与 AI 语音有声朗读功能。
           > 包名为 `moe.ouom.neriplayer.debug`，可与原版正式版 NeriPlayer 独立共存，不会覆盖原有数据。
 
-          ### 新增体验要点
-          - 支持导入 `TXT`（自动识别 UTF-8 / UTF-16 / GB18030）、`EPUB`、文字版 `PDF`、`DOCX`、`Markdown`、`HTML`
-          - 内置微软 Edge 经典中文音色（云希、晓晓、云健、云扬等）+ 系统离线 TTS 兜底 + 自定义 HTTP TTS 接口
-          - 复用 Media3 后台播放、倍速、定时关闭与歌词页实时同步高亮/点击段落跳转
+          ### 新增体验要点 (v2 修复版)
+          - **修复并升级微软 Edge TTS v2 协议**：更新 DRM 令牌算法与服务器时钟校准，恢复云希、晓晓、云健、云扬等经典中文 AI 音色试听与章节朗读
+          - **新增免配置 Google 在线备用源与系统离线 TTS 主线程引擎修复**：主引擎异常或离线时自动三级容错，试听使用 FileDescriptor 并内置直观状态栏反馈
+          - **新增「扫描文件夹」批量导入小说 & 魔数自动识别**：一键递归扫描目录中的 TXT/EPUB/PDF/DOCX/MD/HTML 小说文件，兼容无后缀文件名
+          - **修复本地回环播放被代理拦截及切歌异常**：复用 Media3 后台播放、倍速、定时关闭与歌词页实时同步高亮/点击段落跳转
           EOF
 
           if gh release view audiobook-preview --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

@@ -48,6 +48,7 @@ import kotlinx.coroutines.launch
 import moe.ouom.neriplayer.R as AppR
 import moe.ouom.neriplayer.audiobook.playback.AudiobookPlaybackLauncher
 import moe.ouom.neriplayer.audiobook.schema.AudiobookRecord
+import moe.ouom.neriplayer.audiobook.schema.AudiobookTtsSettings
 import moe.ouom.neriplayer.audiobook.schema.EdgeVoiceCatalog
 import moe.ouom.neriplayer.audiobook.schema.TtsEngineKind
 import moe.ouom.neriplayer.ui.feedback.NeriSnackbarHost
@@ -70,6 +71,7 @@ fun AudiobookLibraryHost(
 
     var selectedBookId by rememberSaveable { mutableStateOf<String?>(null) }
     var isImporting by remember { mutableStateOf(false) }
+    var scanProgressText by remember { mutableStateOf<String?>(null) }
     var showTtsSettings by remember { mutableStateOf(false) }
 
     val selectedBook: AudiobookRecord? = remember(books, selectedBookId) {
@@ -90,6 +92,7 @@ fun AudiobookLibraryHost(
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
             isImporting = true
+            scanProgressText = null
             try {
                 var lastImported: AudiobookRecord? = null
                 uris.forEach { uri ->
@@ -117,16 +120,47 @@ fun AudiobookLibraryHost(
         }
     }
 
-    val currentVoiceSummary = remember(ttsSettings) {
-        when (ttsSettings.engine) {
-            TtsEngineKind.EDGE_NEURAL -> EdgeVoiceCatalog.findPreset(ttsSettings.edgeVoiceId).displayName
-            TtsEngineKind.SYSTEM_ANDROID -> ttsSettings.systemVoiceName.ifBlank {
-                context.getString(AppR.string.audiobook_tts_engine_system)
-            }
-            TtsEngineKind.CUSTOM_HTTP -> ttsSettings.customHttp.voice.ifBlank {
-                context.getString(AppR.string.audiobook_tts_engine_custom)
+    val scanFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            isImporting = true
+            scanProgressText = context.getString(AppR.string.audiobook_import_in_progress)
+            try {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        treeUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                val summary = launcher.scanFolderAndImport(treeUri) { done, total, name ->
+                    scanProgressText = context.getString(AppR.string.audiobook_scan_in_progress, done, total, name)
+                }
+                val msg = if (summary.scannedFiles == 0) {
+                    context.getString(AppR.string.audiobook_scan_empty)
+                } else {
+                    context.getString(
+                        AppR.string.audiobook_scan_summary,
+                        summary.importedBooks.size,
+                        summary.skippedExisting,
+                        summary.failedFiles
+                    )
+                }
+                snackbarHostState.showNeriSnackbar(msg)
+            } catch (e: Exception) {
+                snackbarHostState.showNeriSnackbar(
+                    context.getString(AppR.string.audiobook_import_failed, e.message ?: "Unknown")
+                )
+            } finally {
+                scanProgressText = null
+                isImporting = false
             }
         }
+    }
+
+    val currentVoiceSummary = remember(ttsSettings, context) {
+        resolveVoiceSummary(context, ttsSettings)
     }
 
     fun launchPlayback(bookId: String, chapterIndex: Int, resumePosMs: Long = 0L) {
@@ -147,16 +181,15 @@ fun AudiobookLibraryHost(
                 books = books,
                 listState = shelfListState,
                 isImporting = isImporting,
+                scanProgressText = scanProgressText,
+                synthesisStatus = synthesisStatus,
                 voiceSummary = currentVoiceSummary,
                 onImportClick = { importLauncher.launch(arrayOf("*/*")) },
+                onScanFolderClick = { scanFolderLauncher.launch(null) },
                 onVoiceSettingsClick = { showTtsSettings = true },
                 onBookClick = { book -> selectedBookId = book.id },
-                onResumeBook = { book ->
-                    launchPlayback(book.id, book.lastChapterIndex, book.lastPositionMs)
-                },
-                onDeleteBook = { book ->
-                    scope.launch { launcher.repository.deleteBook(book.id) }
-                }
+                onResumeBook = { book -> launchPlayback(book.id, book.lastChapterIndex, book.lastPositionMs) },
+                onDeleteBook = { book -> scope.launch { launcher.repository.deleteBook(book.id) } }
             )
         } else {
             AudiobookDetailScreen(
@@ -171,9 +204,7 @@ fun AudiobookLibraryHost(
                 onChapterClick = { chapterIndex ->
                     val resumeMs = if (chapterIndex == selectedBook.lastChapterIndex) {
                         selectedBook.lastPositionMs
-                    } else {
-                        0L
-                    }
+                    } else 0L
                     launchPlayback(selectedBook.id, chapterIndex, resumeMs)
                 }
             )
@@ -194,5 +225,19 @@ fun AudiobookLibraryHost(
             onDismiss = { showTtsSettings = false },
             onMessage = { msg -> scope.launch { snackbarHostState.showNeriSnackbar(msg) } }
         )
+    }
+}
+
+private fun resolveVoiceSummary(
+    context: android.content.Context,
+    settings: AudiobookTtsSettings
+): String = when (settings.engine) {
+    TtsEngineKind.EDGE_NEURAL -> EdgeVoiceCatalog.findPreset(settings.edgeVoiceId).displayName
+    TtsEngineKind.GOOGLE_FREE -> context.getString(AppR.string.audiobook_tts_engine_google)
+    TtsEngineKind.SYSTEM_ANDROID -> settings.systemVoiceName.ifBlank {
+        context.getString(AppR.string.audiobook_tts_engine_system)
+    }
+    TtsEngineKind.CUSTOM_HTTP -> settings.customHttp.voice.ifBlank {
+        context.getString(AppR.string.audiobook_tts_engine_custom)
     }
 }

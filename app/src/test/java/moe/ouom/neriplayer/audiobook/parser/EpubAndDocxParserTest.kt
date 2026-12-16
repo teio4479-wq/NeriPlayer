@@ -1,11 +1,14 @@
 package moe.ouom.neriplayer.audiobook.parser
 
+import moe.ouom.neriplayer.audiobook.schema.NovelFormat
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -83,6 +86,37 @@ class EpubAndDocxParserTest {
         assertEquals("第一章 山雨欲来", book.chapters[0].title)
         assertEquals("第二章 夜访", book.chapters[1].title)
         assertTrue(book.chapters[1].content.contains("叩门声"))
+    }
+
+    @Test
+    fun `sniffs novel formats without filename extension or generic mime type`() {
+        val epubBytes = buildZipBytes(mapOf("META-INF/container.xml" to "<container/>".toByteArray()))
+        val docxBytes = buildZipBytes(mapOf("word/document.xml" to "<document/>".toByteArray()))
+        val pdfBytes = "%PDF-1.7\n...".toByteArray(StandardCharsets.US_ASCII)
+        val htmlBytes = "<!DOCTYPE html><html><body><p>正文</p></body></html>".toByteArray(StandardCharsets.UTF_8)
+        val gbTxtBytes = "第一章 初遇\n那年春天风很轻。".toByteArray(Charset.forName("GB18030"))
+
+        assertEquals(
+            NovelFormat.EPUB,
+            NovelImportRouter.detectFormatFromNameMimeAndBytes("msf:1001", "application/octet-stream", epubBytes)
+        )
+        assertEquals(
+            NovelFormat.DOCX,
+            NovelImportRouter.detectFormatFromNameMimeAndBytes("msf:1002", "application/octet-stream", docxBytes)
+        )
+        assertEquals(
+            NovelFormat.PDF,
+            NovelImportRouter.detectFormatFromNameMimeAndBytes("msf:1003", "application/octet-stream", pdfBytes)
+        )
+        assertEquals(
+            NovelFormat.HTML,
+            NovelImportRouter.detectFormatFromNameMimeAndBytes("msf:1004", "application/octet-stream", htmlBytes)
+        )
+        assertEquals(
+            NovelFormat.TXT,
+            NovelImportRouter.detectFormatFromNameMimeAndBytes("msf:1005", "application/octet-stream", gbTxtBytes)
+        )
+        assertFalse(NovelTextCleaner.normalizeText("甲\u000C乙").contains('\u000C'))
     }
 
     private fun buildZipBytes(entries: Map<String, ByteArray>): ByteArray {

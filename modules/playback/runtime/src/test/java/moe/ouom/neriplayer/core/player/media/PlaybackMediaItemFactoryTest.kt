@@ -30,6 +30,7 @@ class PlaybackMediaItemFactoryTest {
         val bili = song(channelId = ListenTogetherChannels.BILIBILI, audioId = "aid", subAudioId = "cid")
         val netease = song(id = 321L)
         val local = song(localFilePath = "/storage/emulated/0/song.flac")
+        val loopback = song(id = 9_000_000_123L, streamUrl = "http://127.0.0.1:18080/audiobook/audio")
 
         assertEquals(
             "ytmusic-video-high-stable-m4a",
@@ -41,6 +42,7 @@ class PlaybackMediaItemFactoryTest {
         assertEquals("netease-321-exhigh-fallback-v1", key(netease, qualityReads))
         assertEquals(listOf("bili", "netease"), qualityReads)
         assertTrue(key(local, qualityReads).startsWith("local-"))
+        assertEquals("loopback-9000000123", key(loopback, qualityReads))
         assertEquals(listOf("bili", "netease"), qualityReads)
     }
 
@@ -108,7 +110,9 @@ class PlaybackMediaItemFactoryTest {
             "file:///music/audio.m4a",
             "content://provider.example/audio",
             "android.resource://app/raw/audio",
-            "/music/audio.m4a"
+            "/music/audio.m4a",
+            "http://127.0.0.1:18080/audiobook/audio?chapter=0",
+            "http://localhost:18080/audiobook/audio"
         )
         val parsed = urls.associateWith { mock(Uri::class.java) }
         mockStatic(Uri::class.java).use { uris ->
@@ -171,7 +175,8 @@ class PlaybackMediaItemFactoryTest {
         localFilePath: String? = null,
         channelId: String? = null,
         audioId: String? = null,
-        subAudioId: String? = null
+        subAudioId: String? = null,
+        streamUrl: String? = null
     ) = SongItem(
         id = id,
         name = "song",
@@ -184,6 +189,7 @@ class PlaybackMediaItemFactoryTest {
         localFilePath = localFilePath,
         channelId = channelId,
         audioId = audioId,
-        subAudioId = subAudioId
+        subAudioId = subAudioId,
+        streamUrl = streamUrl
     )
 }

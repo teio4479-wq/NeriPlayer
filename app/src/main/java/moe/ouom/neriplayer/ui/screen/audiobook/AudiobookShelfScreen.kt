@@ -43,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material3.AlertDialog
@@ -74,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import moe.ouom.neriplayer.R as AppR
 import moe.ouom.neriplayer.audiobook.schema.AudiobookRecord
+import moe.ouom.neriplayer.audiobook.schema.AudiobookSynthesisStatus
 import java.io.File
 
 @Composable
@@ -81,8 +83,11 @@ internal fun AudiobookShelfScreen(
     books: List<AudiobookRecord>,
     listState: LazyListState,
     isImporting: Boolean,
+    scanProgressText: String?,
+    synthesisStatus: AudiobookSynthesisStatus?,
     voiceSummary: String,
     onImportClick: () -> Unit,
+    onScanFolderClick: () -> Unit,
     onVoiceSettingsClick: () -> Unit,
     onBookClick: (AudiobookRecord) -> Unit,
     onResumeBook: (AudiobookRecord) -> Unit,
@@ -104,6 +109,7 @@ internal fun AudiobookShelfScreen(
                 voiceSummary = voiceSummary,
                 isImporting = isImporting,
                 onImportClick = onImportClick,
+                onScanFolderClick = onScanFolderClick,
                 onVoiceSettingsClick = onVoiceSettingsClick
             )
         }
@@ -113,11 +119,18 @@ internal fun AudiobookShelfScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     Text(
-                        text = stringResource(AppR.string.audiobook_import_in_progress),
+                        text = scanProgressText?.takeIf { it.isNotBlank() }
+                            ?: stringResource(AppR.string.audiobook_import_in_progress),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+        }
+
+        if (synthesisStatus != null && synthesisStatus.isSynthesizing) {
+            item(key = "shelf_synth_status") {
+                SynthesisProgressCard(status = synthesisStatus)
             }
         }
 
@@ -132,7 +145,10 @@ internal fun AudiobookShelfScreen(
 
         if (books.isEmpty() && !isImporting) {
             item(key = "empty_state") {
-                AudiobookEmptyStateCard(onImportClick = onImportClick)
+                AudiobookEmptyStateCard(
+                    onImportClick = onImportClick,
+                    onScanFolderClick = onScanFolderClick
+                )
             }
         } else {
             items(books, key = { it.id }) { book ->
@@ -177,29 +193,42 @@ private fun AudiobookShelfActionRow(
     voiceSummary: String,
     isImporting: Boolean,
     onImportClick: () -> Unit,
+    onScanFolderClick: () -> Unit,
     onVoiceSettingsClick: () -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Button(
-            onClick = onImportClick,
-            enabled = !isImporting
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(stringResource(AppR.string.audiobook_import_action))
+            Button(
+                onClick = onImportClick,
+                enabled = !isImporting,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(stringResource(AppR.string.audiobook_import_action), maxLines = 1)
+            }
+            FilledTonalButton(
+                onClick = onScanFolderClick,
+                enabled = !isImporting,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(stringResource(AppR.string.audiobook_scan_folder_action), maxLines = 1)
+            }
         }
         OutlinedButton(
             onClick = onVoiceSettingsClick,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.fillMaxWidth()
         ) {
             Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = voiceSummary,
+                text = "${stringResource(AppR.string.audiobook_voice_settings_action)} · $voiceSummary",
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -261,7 +290,10 @@ private fun AudiobookContinueCard(
 }
 
 @Composable
-private fun AudiobookEmptyStateCard(onImportClick: () -> Unit) {
+private fun AudiobookEmptyStateCard(
+    onImportClick: () -> Unit,
+    onScanFolderClick: () -> Unit
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -293,10 +325,17 @@ private fun AudiobookEmptyStateCard(onImportClick: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(modifier = Modifier.height(4.dp))
-            FilledTonalButton(onClick = onImportClick) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(stringResource(AppR.string.audiobook_import_action))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilledTonalButton(onClick = onImportClick) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(AppR.string.audiobook_import_action))
+                }
+                OutlinedButton(onClick = onScanFolderClick) {
+                    Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(AppR.string.audiobook_scan_folder_action))
+                }
             }
         }
     }

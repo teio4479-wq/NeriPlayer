@@ -237,7 +237,7 @@ private fun AudiobookDetailHeaderCard(
 }
 
 @Composable
-private fun SynthesisProgressCard(status: AudiobookSynthesisStatus) {
+internal fun SynthesisProgressCard(status: AudiobookSynthesisStatus) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(

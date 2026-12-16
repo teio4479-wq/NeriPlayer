@@ -148,12 +148,7 @@ internal class SongUrlResolver(
                 preferredQualityKey = listenTogetherStreams.listenTogetherPreferredQualityKey(song)
             )
         }
-        if (
-            !serverSong && shouldUseDirectStreamShortcut(
-                forceRefresh = forceRefresh,
-                hasListenTogetherFallback = initialListenTogetherFallback != null
-            ) && isDirectStreamUrl(song.streamUrl)
-        ) {
+        if (shouldResolveDirectStream(serverSong, song.streamUrl, forceRefresh, initialListenTogetherFallback != null)) {
             bili.prepareBiliPlaybackSkipsForResolvedPlayback(song, playbackRequestTokenOverride)
             return SongUrlResult.Success(song.streamUrl.orEmpty())
         }
@@ -173,6 +168,21 @@ internal class SongUrlResolver(
             suppressListenTogetherResolverErrors = suppressListenTogetherResolverErrors,
             shouldDeferNeteaseAlternateSources = shouldDeferNeteaseAlternateSources,
             retryBudget = retryBudget
+        )
+    }
+
+    private fun shouldResolveDirectStream(
+        serverSong: Boolean,
+        streamUrl: String?,
+        forceRefresh: Boolean,
+        hasListenTogetherFallback: Boolean
+    ): Boolean {
+        if (serverSong || !isDirectStreamUrl(streamUrl)) return false
+        // 本地回环 HTTP 服务（有声小说合成流）无视 forceRefresh 始终直连，避免回退到网易云解析
+        if (isLoopbackStreamUrl(streamUrl)) return true
+        return shouldUseDirectStreamShortcut(
+            forceRefresh = forceRefresh,
+            hasListenTogetherFallback = hasListenTogetherFallback
         )
     }
 
@@ -388,4 +398,14 @@ internal fun isDirectStreamUrl(url: String?): Boolean {
     val normalized = url?.trim().orEmpty()
     return normalized.startsWith("https://", ignoreCase = true) ||
         normalized.startsWith("http://", ignoreCase = true)
+}
+
+internal fun isLoopbackStreamUrl(url: String?): Boolean {
+    val normalized = url?.trim()?.lowercase().orEmpty()
+    return normalized.startsWith("http://127.0.0.1:") ||
+        normalized.startsWith("http://127.0.0.1/") ||
+        normalized.startsWith("http://localhost:") ||
+        normalized.startsWith("http://localhost/") ||
+        normalized.startsWith("http://[::1]:") ||
+        normalized.startsWith("http://[::1]/")
 }

@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="library_tab_audiobook">有声小说</string>
-    <string name="audiobook_import_action">导入小说</string>
+    <string name="audiobook_import_action">导入文件</string>
+    <string name="audiobook_scan_folder_action">扫描文件夹</string>
     <string name="audiobook_import_in_progress">正在解析小说原件…</string>
+    <string name="audiobook_scan_in_progress">正在扫描导入（%1$d/%2$d）：%3$s</string>
+    <string name="audiobook_scan_summary">扫描完成：新增 %1$d 本，已跳过 %2$d 本，失败 %3$d 本</string>
+    <string name="audiobook_scan_empty">该文件夹下未找到支持的小说文件</string>
     <string name="audiobook_import_success">已导入《%1$s》，共 %2$d 章</string>
     <string name="audiobook_import_failed">导入失败：%1$s</string>
     <string name="audiobook_empty_title">还没有导入小说</string>
@@ -25,14 +29,19 @@
     <string name="audiobook_tts_settings_title">AI 音色与语音设置</string>
     <string name="audiobook_tts_engine_label">语音引擎</string>
     <string name="audiobook_tts_engine_edge">微软 Edge 经典音色</string>
+    <string name="audiobook_tts_engine_google">Google 免配置在线音色</string>
     <string name="audiobook_tts_engine_system">系统离线 TTS</string>
     <string name="audiobook_tts_engine_custom">自定义 HTTP TTS</string>
+    <string name="audiobook_tts_google_hint">免密钥标准语音备用源（自动匹配中文普通话/粤语/繁体与语速设置）。</string>
     <string name="audiobook_tts_preview_btn">试听</string>
-    <string name="audiobook_tts_preview_playing">正在试听…</string>
+    <string name="audiobook_tts_preview_stop">停止</string>
+    <string name="audiobook_tts_preview_synthesizing">正在合成试听语音…</string>
+    <string name="audiobook_tts_preview_playing">正在播放试听语音</string>
+    <string name="audiobook_tts_preview_success">试听语音已开始播放</string>
     <string name="audiobook_tts_preview_failed">试听失败：%1$s</string>
     <string name="audiobook_tts_speech_rate">朗读语速 %1$.2fx</string>
     <string name="audiobook_tts_pitch">语音音调 %1$.2fx</string>
-    <string name="audiobook_tts_fallback_switch">在线合成失败时自动回退系统 TTS</string>
+    <string name="audiobook_tts_fallback_switch">主引擎异常时自动切换备用在线或系统 TTS</string>
     <string name="audiobook_tts_presynth_switch">播放时后台预合成下一章</string>
     <string name="audiobook_tts_system_voices_title">本机可用系统语音</string>
     <string name="audiobook_tts_system_voices_empty">未检测到额外中文系统语音，将使用系统默认语音。</string>

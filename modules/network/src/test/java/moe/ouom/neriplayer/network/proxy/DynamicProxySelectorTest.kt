@@ -114,6 +114,26 @@ class DynamicProxySelectorTest {
     }
 
     @Test
+    fun `loopback URIs always bypass both explicit and system proxies`() {
+        val system = RecordingSelector(mutableListOf(proxy))
+        ProxySelector.setDefault(system)
+        val loopbackUris = listOf(
+            URI("http://127.0.0.1:18080/audiobook/audio"),
+            URI("http://localhost:8080/a"),
+            URI("http://[::1]:9000/b")
+        )
+        DynamicProxySelector.overrideProxy = proxy
+        loopbackUris.forEach { target ->
+            assertEquals(listOf(Proxy.NO_PROXY), DynamicProxySelector.select(target))
+        }
+        DynamicProxySelector.overrideProxy = null
+        loopbackUris.forEach { target ->
+            assertEquals(listOf(Proxy.NO_PROXY), DynamicProxySelector.select(target))
+        }
+        assertTrue(system.selected.isEmpty())
+    }
+
+    @Test
     fun `system proxies are used when bypass is off`() {
         val system = RecordingSelector(mutableListOf(proxy))
         ProxySelector.setDefault(system)

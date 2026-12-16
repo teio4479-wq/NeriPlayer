@@ -24,6 +24,7 @@ package moe.ouom.neriplayer.audiobook.audio
 import android.media.MediaMetadataRetriever
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -108,7 +109,9 @@ internal object AudioSegmentMerger {
         val retrieverMs = runCatching {
             val retriever = MediaMetadataRetriever()
             try {
-                retriever.setDataSource(audioFile.absolutePath)
+                FileInputStream(audioFile).use { fis ->
+                    retriever.setDataSource(fis.fd)
+                }
                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             } finally {
                 runCatching { retriever.release() }

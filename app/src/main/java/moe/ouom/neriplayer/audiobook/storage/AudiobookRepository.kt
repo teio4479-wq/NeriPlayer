@@ -59,8 +59,11 @@ class AudiobookRepository(private val context: Context) {
     private val _booksFlow = MutableStateFlow(loadCatalogFromDisk())
     val booksFlow: StateFlow<List<AudiobookRecord>> = _booksFlow.asStateFlow()
 
-    suspend fun importFromUri(uri: Uri): AudiobookRecord = withContext(Dispatchers.IO) {
-        val parsed = NovelImportRouter.parseFromUri(appContext, uri)
+    suspend fun importFromUri(
+        uri: Uri,
+        preferredDisplayName: String? = null
+    ): AudiobookRecord = withContext(Dispatchers.IO) {
+        val parsed = NovelImportRouter.parseFromUri(appContext, uri, preferredDisplayName)
         val bookId = UUID.randomUUID().toString().take(12)
         val bookDir = File(booksDir, bookId).apply { mkdirs() }
         val coverPath = writeCoverIfPresent(bookDir, parsed.coverBytes, parsed.coverExtension)
@@ -74,13 +77,15 @@ class AudiobookRepository(private val context: Context) {
                 textFileName = fileName
             )
         }
+        val sourceName = preferredDisplayName?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/').orEmpty()
         val record = AudiobookRecord(
             id = bookId,
             title = parsed.title,
             author = parsed.author,
             format = parsed.format,
             coverFilePath = coverPath,
-            sourceFileName = uri.lastPathSegment?.substringAfterLast('/').orEmpty(),
+            sourceFileName = sourceName,
             importedAtMs = System.currentTimeMillis(),
             chapters = chapterMetas
         )

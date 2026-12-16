@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="library_tab_audiobook">Audiobooks</string>
-    <string name="audiobook_import_action">Import Novel</string>
+    <string name="audiobook_import_action">Import Files</string>
+    <string name="audiobook_scan_folder_action">Scan Folder</string>
     <string name="audiobook_import_in_progress">Parsing novel file…</string>
+    <string name="audiobook_scan_in_progress">Scanning (%1$d/%2$d): %3$s</string>
+    <string name="audiobook_scan_summary">Scan done: %1$d imported, %2$d skipped, %3$d failed</string>
+    <string name="audiobook_scan_empty">No supported novel files found in the selected folder</string>
     <string name="audiobook_import_success">Imported \"%1$s\" (%2$d chapters)</string>
     <string name="audiobook_import_failed">Import failed: %1$s</string>
     <string name="audiobook_empty_title">No Novels Imported</string>
@@ -25,14 +29,19 @@
     <string name="audiobook_tts_settings_title">AI Voice &amp; TTS Settings</string>
     <string name="audiobook_tts_engine_label">TTS Engine</string>
     <string name="audiobook_tts_engine_edge">Microsoft Edge Classic Voices</string>
+    <string name="audiobook_tts_engine_google">Google Free Online Voice</string>
     <string name="audiobook_tts_engine_system">System Offline TTS</string>
     <string name="audiobook_tts_engine_custom">Custom HTTP TTS</string>
+    <string name="audiobook_tts_google_hint">Keyless standard voice fallback respecting Mandarin/Cantonese/Traditional region and speech rate.</string>
     <string name="audiobook_tts_preview_btn">Preview</string>
-    <string name="audiobook_tts_preview_playing">Playing preview…</string>
+    <string name="audiobook_tts_preview_stop">Stop</string>
+    <string name="audiobook_tts_preview_synthesizing">Synthesizing preview audio…</string>
+    <string name="audiobook_tts_preview_playing">Playing preview audio</string>
+    <string name="audiobook_tts_preview_success">Playing preview audio</string>
     <string name="audiobook_tts_preview_failed">Preview failed: %1$s</string>
     <string name="audiobook_tts_speech_rate">Speech Rate %1$.2fx</string>
     <string name="audiobook_tts_pitch">Voice Pitch %1$.2fx</string>
-    <string name="audiobook_tts_fallback_switch">Fallback to System TTS on online failure</string>
+    <string name="audiobook_tts_fallback_switch">Auto-fallback to secondary or system TTS on error</string>
     <string name="audiobook_tts_presynth_switch">Pre-synthesize next chapter in background</string>
     <string name="audiobook_tts_system_voices_title">Installed System Voices</string>
     <string name="audiobook_tts_system_voices_empty">No extra Chinese system voices found; using default system voice.</string>

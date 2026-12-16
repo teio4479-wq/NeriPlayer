@@ -23,6 +23,12 @@ package moe.ouom.neriplayer.audiobook.tts
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import moe.ouom.neriplayer.audiobook.audio.AudioSegmentMerger
@@ -39,13 +45,15 @@ import okio.ByteString
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 internal class EdgeTtsSynthesizer(
     private val httpClient: OkHttpClient
 ) : TtsSynthesizer {
     private data class EdgeChunkAudio(
         val mp3Bytes: ByteArray,
-        val boundaries: List<EdgeBoundaryMark>
+        val boundaries: List<EdgeBoundaryMark>,
+        val durationMs: Long
     )
 
     override suspend fun synthesizeChapter(
@@ -60,27 +68,39 @@ internal class EdgeTtsSynthesizer(
             if (chapterTitle.isNotBlank()) add(chapterTitle)
             addAll(paragraphs)
         }
-        val chunks = LrcTimelineBuilder.splitIntoSynthesisChunks(allParagraphs, maxCharsPerChunk = 420)
+        val chunks = LrcTimelineBuilder.splitIntoSynthesisChunks(allParagraphs, maxCharsPerChunk = 950)
         if (chunks.isEmpty()) {
             throw TtsSynthesisException("章节正文为空")
         }
+        outputDir.mkdirs()
+        val semaphore = Semaphore(2)
+        val completed = AtomicInteger(0)
+        val chunkResults = coroutineScope {
+            chunks.mapIndexed { index, chunk ->
+                async {
+                    semaphore.withPermit {
+                        val rawResult = synthesizeChunkWithRetry(chunk.combinedText, settings)
+                        val tempFile = File(outputDir, "${fileBaseName}_seg_$index.mp3")
+                        tempFile.writeBytes(rawResult.mp3Bytes)
+                        val durMs = AudioSegmentMerger.probeDurationMs(tempFile, fallbackBitrateKbps = 48)
+                            .coerceAtLeast(300L)
+                        tempFile.delete()
+                        val doneCount = completed.incrementAndGet()
+                        onProgress(doneCount.toFloat() / chunks.size.toFloat())
+                        rawResult.copy(durationMs = durMs)
+                    }
+                }
+            }.awaitAll()
+        }
+
         val mp3Segments = mutableListOf<ByteArray>()
         val timedLines = mutableListOf<TimedTextLine>()
         var elapsedMs = 0L
-
         chunks.forEachIndexed { index, chunk ->
-            val chunkResult = synthesizeChunkWithRetry(chunk.combinedText, settings)
-            val tempSegmentFile = File(outputDir, "${fileBaseName}_seg_$index.mp3")
-            tempSegmentFile.parentFile?.mkdirs()
-            tempSegmentFile.writeBytes(chunkResult.mp3Bytes)
-            val chunkDurationMs = AudioSegmentMerger.probeDurationMs(tempSegmentFile, fallbackBitrateKbps = 48)
-                .coerceAtLeast(300L)
-            tempSegmentFile.delete()
-
+            val chunkResult = chunkResults[index]
             mp3Segments += chunkResult.mp3Bytes
-            timedLines += alignChunkLines(chunk.lines, elapsedMs, chunkDurationMs, chunkResult.boundaries)
-            elapsedMs += chunkDurationMs
-            onProgress((index + 1).toFloat() / chunks.size.toFloat())
+            timedLines += alignChunkLines(chunk.lines, elapsedMs, chunkResult.durationMs, chunkResult.boundaries)
+            elapsedMs += chunkResult.durationMs
         }
 
         val finalFile = File(outputDir, "$fileBaseName.mp3")
@@ -130,7 +150,7 @@ internal class EdgeTtsSynthesizer(
         settings: AudiobookTtsSettings
     ): EdgeChunkAudio {
         var lastError: Throwable? = null
-        repeat(2) {
+        repeat(3) { attemptIndex ->
             val attempt = runCatching {
                 withTimeout(35_000L) {
                     synthesizeChunkOnce(text, settings)
@@ -138,6 +158,7 @@ internal class EdgeTtsSynthesizer(
             }
             attempt.onSuccess { return it }
             lastError = attempt.exceptionOrNull()
+            if (attemptIndex < 2) delay(350L * (attemptIndex + 1))
         }
         throw TtsSynthesisException(
             lastError?.message ?: "Edge 语音合成连接失败",
@@ -152,13 +173,11 @@ internal class EdgeTtsSynthesizer(
         val connectionId = UUID.randomUUID().toString().replace("-", "")
         val requestId = UUID.randomUUID().toString().replace("-", "")
         val url = EdgeTtsProtocol.buildWebSocketUrl(connectionId)
-        val request = Request.Builder()
-            .url(url)
-            .header("Pragma", "no-cache")
-            .header("Cache-Control", "no-cache")
-            .header("Origin", EdgeTtsProtocol.ORIGIN_HEADER)
-            .header("User-Agent", EdgeTtsProtocol.USER_AGENT)
-            .build()
+        val reqBuilder = Request.Builder().url(url)
+        EdgeTtsProtocol.buildWebSocketHeaders().forEach { (name, value) ->
+            reqBuilder.header(name, value)
+        }
+        val request = reqBuilder.build()
 
         val deferred = CompletableDeferred<EdgeChunkAudio>()
         val audioOut = ByteArrayOutputStream()
@@ -185,7 +204,7 @@ internal class EdgeTtsSynthesizer(
                     if (bytes.isEmpty()) {
                         deferred.completeExceptionally(TtsSynthesisException("Edge TTS 未返回音频数据"))
                     } else {
-                        deferred.complete(EdgeChunkAudio(bytes, boundaries.toList()))
+                        deferred.complete(EdgeChunkAudio(bytes, boundaries.toList(), 0L))
                     }
                     webSocket.close(1000, "done")
                 }
@@ -198,6 +217,9 @@ internal class EdgeTtsSynthesizer(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (response?.code == 403) {
+                    EdgeTtsSecMsGecV2.adjustClockSkewFromHttpDate(response.header("Date"))
+                }
                 if (!deferred.isCompleted) {
                     val code = response?.code?.let { " (HTTP $it)" }.orEmpty()
                     deferred.completeExceptionally(TtsSynthesisException("Edge WebSocket 异常$code: ${t.message}", t))
@@ -208,7 +230,7 @@ internal class EdgeTtsSynthesizer(
                 if (!deferred.isCompleted) {
                     val bytes = audioOut.toByteArray()
                     if (bytes.isNotEmpty()) {
-                        deferred.complete(EdgeChunkAudio(bytes, boundaries.toList()))
+                        deferred.complete(EdgeChunkAudio(bytes, boundaries.toList(), 0L))
                     } else {
                         deferred.completeExceptionally(TtsSynthesisException("Edge 连接提前关闭: $code $reason"))
                     }

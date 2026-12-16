@@ -81,13 +81,23 @@ object DynamicProxySelector : ProxySelector() {
         return host.equals(custom?.trimEnd('.'), ignoreCase = true) || host in systemProxyHosts
     }
 
+    internal fun isLoopbackHost(rawHost: String?): Boolean {
+        val normalized = rawHost
+            ?.trim()
+            ?.removeSurrounding("[", "]")
+            ?.trimEnd('.')
+            ?.lowercase(Locale.ROOT)
+            ?: return false
+        return normalized == "127.0.0.1" || normalized == "localhost" || normalized == "::1"
+    }
+
     private fun systemDefault(): ProxySelector? {
         val current = getDefault()
         return if (current === this) null else current
     }
 
     override fun select(uri: URI?): List<Proxy> {
-        if (uri == null) return listOf(Proxy.NO_PROXY)
+        if (uri == null || isLoopbackHost(uri.host)) return listOf(Proxy.NO_PROXY)
         overrideProxy?.let { return listOf(it) }
         val proxies = systemDefault()?.select(uri).takeUnless { it.isNullOrEmpty() } ?: return listOf(Proxy.NO_PROXY)
         for (proxy in proxies) {

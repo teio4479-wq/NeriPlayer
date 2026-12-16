@@ -35,6 +35,7 @@ internal object PlaybackMediaItemFactory {
     ): String {
         ServerSongRef.from(song)?.let { return it.cacheKey }
         if (LocalSongSupport.isLocalSong(song, context)) return "local-${song.stableKey().hashCode()}"
+        if (isLoopbackHttpUrl(song.streamUrl)) return "loopback-${song.id}"
         if (isYouTubeSource(song)) {
             return youtubeSongCacheKey(song, youtubeQualityOverride, youtubePreferM4a, youtubeQuality)
         }
@@ -122,7 +123,18 @@ internal object PlaybackMediaItemFactory {
     private fun isLocalMediaUrl(url: String): Boolean = url.startsWith("file://") ||
         url.startsWith("content://") ||
         url.startsWith("android.resource://") ||
-        url.startsWith("/")
+        url.startsWith("/") ||
+        isLoopbackHttpUrl(url)
+
+    private fun isLoopbackHttpUrl(url: String?): Boolean {
+        val normalized = url?.trim()?.lowercase().orEmpty()
+        return normalized.startsWith("http://127.0.0.1:") ||
+            normalized.startsWith("http://127.0.0.1/") ||
+            normalized.startsWith("http://localhost:") ||
+            normalized.startsWith("http://localhost/") ||
+            normalized.startsWith("http://[::1]:") ||
+            normalized.startsWith("http://[::1]/")
+    }
 
     private fun logFlacMediaItem(
         song: SongItem,

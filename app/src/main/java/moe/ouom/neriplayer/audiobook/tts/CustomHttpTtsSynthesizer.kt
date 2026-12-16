@@ -135,6 +135,9 @@ internal class CustomHttpTtsSynthesizer(
                 throw TtsSynthesisException("自定义 TTS 接口返回空音频")
             }
             val contentType = response.header("Content-Type").orEmpty().lowercase()
+            if (!GoogleTranslateTtsSynthesizer.isValidAudioPayload(contentType, bytes)) {
+                throw TtsSynthesisException("接口返回了网页或错误文本而非有效音频 ($contentType)")
+            }
             val isWav = contentType.contains("wav") ||
                 (bytes.size >= 4 && String(bytes, 0, 4) == "RIFF")
             return bytes to isWav

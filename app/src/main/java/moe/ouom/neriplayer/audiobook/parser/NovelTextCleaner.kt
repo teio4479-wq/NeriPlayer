@@ -85,7 +85,14 @@ internal object NovelTextCleaner {
     }
 
     fun normalizeText(raw: String): String {
-        val unified = raw
+        val cleaned = buildString(raw.length) {
+            for (ch in raw) {
+                val code = ch.code
+                val invalidCtrl = (code in 0x00..0x08) || code == 0x0B || code == 0x0C || (code in 0x0E..0x1F)
+                if (!invalidCtrl) append(ch)
+            }
+        }
+        val unified = cleaned
             .replace("\uFEFF", "")
             .replace("\r\n", "\n")
             .replace('\r', '\n')

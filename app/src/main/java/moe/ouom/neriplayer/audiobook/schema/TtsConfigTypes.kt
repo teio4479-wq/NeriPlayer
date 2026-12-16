@@ -29,6 +29,7 @@ import java.util.Locale
 @Serializable
 enum class TtsEngineKind {
     EDGE_NEURAL,
+    GOOGLE_FREE,
     SYSTEM_ANDROID,
     CUSTOM_HTTP
 }
@@ -73,6 +74,7 @@ fun AudiobookTtsSettings.cacheSignature(): String {
         append(normalizedPitch).append('|')
         when (engine) {
             TtsEngineKind.EDGE_NEURAL -> append(edgeVoiceId)
+            TtsEngineKind.GOOGLE_FREE -> append(edgeVoiceId)
             TtsEngineKind.SYSTEM_ANDROID -> append(systemVoiceName)
             TtsEngineKind.CUSTOM_HTTP -> {
                 append(customHttp.preset.name).append('|')

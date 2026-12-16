@@ -22,27 +22,42 @@ package moe.ouom.neriplayer.audiobook.playback
  */
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.MediaPlayer
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import moe.ouom.neriplayer.audiobook.audio.LrcTimelineBuilder
 import moe.ouom.neriplayer.audiobook.schema.AudiobookRecord
 import moe.ouom.neriplayer.audiobook.schema.AudiobookSynthesisStatus
 import moe.ouom.neriplayer.audiobook.schema.AudiobookTtsSettings
 import moe.ouom.neriplayer.audiobook.schema.SynthesizedAudioChapter
+import moe.ouom.neriplayer.audiobook.schema.TtsEngineKind
 import moe.ouom.neriplayer.audiobook.schema.cacheSignature
+import moe.ouom.neriplayer.audiobook.storage.AudiobookFolderScanSummary
+import moe.ouom.neriplayer.audiobook.storage.AudiobookFolderScanner
 import moe.ouom.neriplayer.audiobook.storage.AudiobookRepository
 import moe.ouom.neriplayer.audiobook.storage.AudiobookTtsPreferences
 import moe.ouom.neriplayer.audiobook.tts.CompositeTtsSynthesizer
+import moe.ouom.neriplayer.audiobook.tts.PreviewSynthesisResult
 import moe.ouom.neriplayer.audiobook.tts.SystemTtsVoiceInfo
-import moe.ouom.neriplayer.core.di.AppContainer
+import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.player.PlayerManager
 import moe.ouom.neriplayer.data.model.SongItem
 import moe.ouom.neriplayer.data.model.ltw.track.ListenTogetherChannels
+import moe.ouom.neriplayer.network.proxy.DynamicProxySelector
+import moe.ouom.neriplayer.network.proxy.NetworkDns
+import okhttp3.OkHttpClient
 import java.io.File
+import java.io.FileInputStream
+import java.util.concurrent.TimeUnit
 import kotlin.math.absoluteValue
 
 class AudiobookPlaybackLauncher private constructor(context: Context) {
@@ -50,16 +65,31 @@ class AudiobookPlaybackLauncher private constructor(context: Context) {
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     val repository = AudiobookRepository(appContext)
     val ttsPrefs = AudiobookTtsPreferences(appContext)
-    private val synthesizer = CompositeTtsSynthesizer(appContext, AppContainer.sharedOkHttpClient)
+    private val folderScanner = AudiobookFolderScanner(appContext, repository)
+
+    // 专用 TTS 网络客户端：不挂载 B 站/YouTube/Subsonic 业务拦截器，保留代理与长 WebSocket 心跳
+    private val ttsOkHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(NetworkDns)
+        .proxySelector(DynamicProxySelector)
+        .connectTimeout(12L, TimeUnit.SECONDS)
+        .readTimeout(45L, TimeUnit.SECONDS)
+        .writeTimeout(15L, TimeUnit.SECONDS)
+        .pingInterval(15L, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    private val synthesizer = CompositeTtsSynthesizer(appContext, ttsOkHttpClient)
     private val coordinator = AudiobookSynthesisCoordinator(repository, ttsPrefs, synthesizer)
     private val localServer = AudiobookLocalHttpServer { bookId, chapterIndex, sig ->
         val settings = ttsPrefs.current()
-        if (sig == settings.cacheSignature()) {
+        val result = if (sig == settings.cacheSignature()) {
             coordinator.ensureChapterSynthesized(bookId, chapterIndex, settings, reportUiProgress = true)
         } else {
             repository.findCachedChapter(bookId, chapterIndex, sig)
                 ?: coordinator.ensureChapterSynthesized(bookId, chapterIndex, settings, reportUiProgress = true)
         }
+        hydrateChapterMetadataIfPlaying(bookId, chapterIndex, result)
+        result
     }
 
     @Volatile
@@ -68,9 +98,13 @@ class AudiobookPlaybackLauncher private constructor(context: Context) {
     @Volatile
     private var previewPlayer: MediaPlayer? = null
 
+    private val _isPreviewPlayingFlow = MutableStateFlow(false)
+    val isPreviewPlayingFlow: StateFlow<Boolean> = _isPreviewPlayingFlow.asStateFlow()
+
     val synthesisStatusFlow: StateFlow<AudiobookSynthesisStatus?> = coordinator.synthesisStatusFlow
 
     suspend fun playChapter(bookId: String, chapterIndex: Int, resumePositionMs: Long = 0L) {
+        stopPreview()
         ensurePlayerObserverStarted()
         localServer.ensureStarted()
         val book = repository.getBook(bookId) ?: return
@@ -88,16 +122,70 @@ class AudiobookPlaybackLauncher private constructor(context: Context) {
         coordinator.scheduleNextChapterPreSynthesis(bookId, targetIndex)
     }
 
-    suspend fun previewVoice(settings: AudiobookTtsSettings) {
+    suspend fun scanFolderAndImport(
+        treeUri: android.net.Uri,
+        onProgress: (processed: Int, total: Int, currentName: String) -> Unit
+    ): AudiobookFolderScanSummary = folderScanner.scanFolderAndImport(treeUri, onProgress)
+
+    suspend fun previewVoice(settings: AudiobookTtsSettings): PreviewSynthesisResult {
+        stopPreview()
+        if (PlayerManager.isPlayingFlow.value) {
+            PlayerManager.pause()
+        }
         val sampleText = "欢迎使用音理播放器有声小说功能，祝您听书愉快。"
         val previewDir = File(appContext.cacheDir, "audiobook_preview")
-        val file = synthesizer.synthesizePreview(sampleText, settings, previewDir)
-        playPreviewFile(file)
+        val synthResult = synthesizer.synthesizePreviewWithFallback(sampleText, settings, previewDir)
+        if (synthResult.spokeDirectly) {
+            return synthResult
+        }
+        val file = synthResult.audioFile ?: return synthResult
+        return try {
+            playPreviewFile(file)
+            synthResult
+        } catch (playErr: Throwable) {
+            NPLogger.w("NERI-AudiobookTTS", "MediaPlayer preview failed, fallback to direct speak: ${playErr.message}")
+            synthesizer.speakDirectSystemPreview(sampleText, settings)
+            PreviewSynthesisResult(
+                audioFile = null,
+                usedEngine = TtsEngineKind.SYSTEM_ANDROID,
+                notice = synthResult.notice ?: "试听播放器异常，已切换系统 TTS 直接朗读",
+                spokeDirectly = true
+            )
+        }
+    }
+
+    fun stopPreview() {
+        previewPlayer?.let { mp ->
+            runCatching { mp.stop() }
+            runCatching { mp.release() }
+        }
+        previewPlayer = null
+        _isPreviewPlayingFlow.value = false
+        synthesizer.stopDirectSystemPreview()
     }
 
     suspend fun querySystemVoices(): List<SystemTtsVoiceInfo> = synthesizer.querySystemVoices()
 
     fun clearSynthesisStatus() = coordinator.clearStatus()
+
+    private fun hydrateChapterMetadataIfPlaying(
+        bookId: String,
+        chapterIndex: Int,
+        synthesized: SynthesizedAudioChapter
+    ) {
+        scope.launch {
+            val current = PlayerManager.currentSongFlow.value ?: return@launch
+            if (current.audioId != bookId || current.subAudioId?.toIntOrNull() != chapterIndex) return@launch
+            val updated = current.copy(
+                matchedLyric = synthesized.lrcText.ifBlank { current.matchedLyric },
+                lyricSyncEdited = true,
+                durationMs = synthesized.durationMs.takeIf { it > 0L } ?: current.durationMs
+            )
+            if (updated != current) {
+                PlayerManager.hydrateSongMetadata(current, updated)
+            }
+        }
+    }
 
     private fun buildBookSongQueue(
         book: AudiobookRecord,
@@ -168,21 +256,65 @@ class AudiobookPlaybackLauncher private constructor(context: Context) {
         }
     }
 
-    private fun playPreviewFile(file: File) {
-        previewPlayer?.runCatching {
-            stop()
-            release()
+    private suspend fun playPreviewFile(file: File) {
+        if (!file.exists() || file.length() <= 0L) {
+            throw IllegalStateException("试听音频文件不存在或为空")
         }
-        val mp = MediaPlayer().apply {
-            setDataSource(file.absolutePath)
-            setOnCompletionListener { player ->
-                runCatching { player.release() }
-                if (previewPlayer === player) previewPlayer = null
+        val started = CompletableDeferred<Unit>()
+        withContext(Dispatchers.Main) {
+            previewPlayer?.let { old ->
+                runCatching { old.stop() }
+                runCatching { old.release() }
             }
-            prepare()
-            start()
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                setOnPreparedListener { player ->
+                    runCatching {
+                        player.start()
+                        _isPreviewPlayingFlow.value = true
+                        started.complete(Unit)
+                    }.onFailure { err ->
+                        started.completeExceptionally(err)
+                    }
+                }
+                setOnCompletionListener { player ->
+                    runCatching { player.release() }
+                    if (previewPlayer === player) {
+                        previewPlayer = null
+                        _isPreviewPlayingFlow.value = false
+                    }
+                }
+                setOnErrorListener { player, what, extra ->
+                    runCatching { player.release() }
+                    if (previewPlayer === player) {
+                        previewPlayer = null
+                        _isPreviewPlayingFlow.value = false
+                    }
+                    started.completeExceptionally(
+                        IllegalStateException("MediaPlayer 播放异常 ($what/$extra)")
+                    )
+                    true
+                }
+            }
+            try {
+                FileInputStream(file).use { fis ->
+                    mp.setDataSource(fis.fd, 0L, file.length())
+                }
+                previewPlayer = mp
+                mp.prepareAsync()
+            } catch (err: Throwable) {
+                runCatching { mp.release() }
+                previewPlayer = null
+                _isPreviewPlayingFlow.value = false
+                started.completeExceptionally(err)
+            }
         }
-        previewPlayer = mp
+        withTimeout(10_000L) { started.await() }
     }
 
     companion object {

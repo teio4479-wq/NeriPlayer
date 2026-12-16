@@ -23,7 +23,6 @@ package moe.ouom.neriplayer.audiobook.tts
 
 import org.json.JSONObject
 import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -39,38 +38,40 @@ data class EdgeBoundaryMark(
 
 internal object EdgeTtsProtocol {
     const val TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
-    const val CHROMIUM_FULL_VERSION = "130.0.2849.68"
-    const val SEC_MS_GEC_VERSION = "1-$CHROMIUM_FULL_VERSION"
+    const val CHROMIUM_FULL_VERSION = "143.0.3650.75"
+    const val CHROMIUM_MAJOR_VERSION = "143"
+    const val SEC_MS_GEC_VERSION = "2-$CHROMIUM_FULL_VERSION"
     const val ORIGIN_HEADER = "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold"
     const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0"
+            "(KHTML, like Gecko) Chrome/$CHROMIUM_MAJOR_VERSION.0.0.0 Safari/537.36 Edg/$CHROMIUM_MAJOR_VERSION.0.0.0"
 
-    private const val WIN_EPOCH_OFFSET_SECONDS = 11_644_473_600L
-    private const val TICKS_PER_SECOND = 10_000_000L
-
-    fun generateSecMsGecToken(nowMillis: Long = System.currentTimeMillis()): String {
-        val unixSeconds = nowMillis / 1000L
-        var windowsSeconds = unixSeconds + WIN_EPOCH_OFFSET_SECONDS
-        windowsSeconds -= windowsSeconds % 300L
-        val ticks = windowsSeconds * TICKS_PER_SECOND
-        val payload = "${ticks}$TRUSTED_CLIENT_TOKEN"
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(payload.toByteArray(StandardCharsets.US_ASCII))
-        return digest.joinToString("") { "%02X".format(it) }
-    }
+    fun generateSecMsGecToken(
+        unixSeconds: Double = EdgeTtsSecMsGecV2.currentAdjustedUnixSeconds()
+    ): String = EdgeTtsSecMsGecV2.generateSecMsGecV2(unixSeconds, TRUSTED_CLIENT_TOKEN)
 
     fun buildWebSocketUrl(
         connectionId: String,
-        nowMillis: Long = System.currentTimeMillis()
+        unixSeconds: Double = EdgeTtsSecMsGecV2.currentAdjustedUnixSeconds()
     ): String {
-        val secMsGec = generateSecMsGecToken(nowMillis)
+        val secMsGec = generateSecMsGecToken(unixSeconds)
         return "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1" +
             "?TrustedClientToken=$TRUSTED_CLIENT_TOKEN" +
+            "&ConnectionId=$connectionId" +
             "&Sec-MS-GEC=$secMsGec" +
-            "&Sec-MS-GEC-Version=$SEC_MS_GEC_VERSION" +
-            "&ConnectionId=$connectionId"
+            "&Sec-MS-GEC-Version=$SEC_MS_GEC_VERSION"
     }
+
+    fun buildWebSocketHeaders(muid: String = EdgeTtsSecMsGecV2.generateMuid()): Map<String, String> =
+        linkedMapOf(
+            "Pragma" to "no-cache",
+            "Cache-Control" to "no-cache",
+            "Origin" to ORIGIN_HEADER,
+            "User-Agent" to USER_AGENT,
+            "Accept-Encoding" to "gzip, deflate, br, zstd",
+            "Accept-Language" to "en-US,en;q=0.9",
+            "Cookie" to "muid=$muid;"
+        )
 
     fun formatJsDate(nowMillis: Long = System.currentTimeMillis()): String {
         val formatter = SimpleDateFormat("EEE MMM dd yyyy HH:mm:ss 'GMT+0000 (Coordinated Universal Time)'", Locale.US)
@@ -80,8 +81,8 @@ internal object EdgeTtsProtocol {
 
     fun buildSpeechConfigMessage(nowMillis: Long = System.currentTimeMillis()): String {
         val timestamp = formatJsDate(nowMillis)
-        val body = """{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"true","wordBoundaryEnabled":"true"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}"""
-        return "X-Timestamp:$timestamp\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n$body"
+        val body = """{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"true","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}"""
+        return "X-Timestamp:$timestamp\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n$body\r\n"
     }
 
     fun buildSsmlMessage(
@@ -97,13 +98,21 @@ internal object EdgeTtsProtocol {
         val pitchHz = ((pitch.coerceIn(0.5f, 1.5f) - 1.0f) * 50f).roundToInt()
         val rateStr = if (ratePercent >= 0) "+$ratePercent%" else "$ratePercent%"
         val pitchStr = if (pitchHz >= 0) "+${pitchHz}Hz" else "${pitchHz}Hz"
-        val escapedText = escapeXml(text)
+        val escapedText = escapeXml(sanitizeSsmlText(text))
         val lang = voiceId.split('-').take(2).joinToString("-").ifBlank { "zh-CN" }
         val ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='$lang'>" +
             "<voice name='$voiceId'>" +
             "<prosody pitch='$pitchStr' rate='$rateStr' volume='+0%'>$escapedText</prosody>" +
             "</voice></speak>"
         return "X-RequestId:$requestId\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${timestamp}Z\r\nPath:ssml\r\n\r\n$ssml"
+    }
+
+    fun sanitizeSsmlText(raw: String): String = buildString(raw.length) {
+        for (ch in raw) {
+            val code = ch.code
+            val illegalXmlControl = (code in 0x00..0x08) || code == 0x0B || code == 0x0C || (code in 0x0E..0x1F)
+            append(if (illegalXmlControl) ' ' else ch)
+        }
     }
 
     fun escapeXml(raw: String): String = buildString(raw.length) {
@@ -123,7 +132,7 @@ internal object EdgeTtsProtocol {
         if (bytes.size < 2) return null
         val headerLen = ((bytes[0].toInt() and 0xFF) shl 8) or (bytes[1].toInt() and 0xFF)
         val headerEnd = 2 + headerLen
-        if (headerEnd > bytes.size) return null
+        if (headerEnd >= bytes.size) return null
         val header = String(bytes, 2, headerLen, StandardCharsets.UTF_8)
         if (!header.contains("Path:audio", ignoreCase = true)) return null
         return bytes.copyOfRange(headerEnd, bytes.size)
