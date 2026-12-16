@@ -361,6 +361,6 @@ internal object EdgeTtsSecMsGecV2 {
             acc = (acc + state) and U32_MASK
             i += 2
         }
-        return (swapLast xor state) and U32_MASK to (swapAcc xor acc) and U32_MASK
+        return Pair((swapLast xor state) and U32_MASK, (swapAcc xor acc) and U32_MASK)
     }
 }
