@@ -63,37 +63,46 @@ class AudiobookRepository(private val context: Context) {
         uri: Uri,
         preferredDisplayName: String? = null
     ): AudiobookRecord = withContext(Dispatchers.IO) {
-        val parsed = NovelImportRouter.parseFromUri(appContext, uri, preferredDisplayName)
         val bookId = UUID.randomUUID().toString().take(12)
-        val bookDir = File(booksDir, bookId).apply { mkdirs() }
-        val coverPath = writeCoverIfPresent(bookDir, parsed.coverBytes, parsed.coverExtension)
-        val chapterMetas = parsed.chapters.mapIndexed { index, chapter ->
-            val fileName = String.format(Locale.US, "chapter_%04d.txt", index)
-            File(bookDir, fileName).writeText(chapter.content)
-            AudiobookChapterMeta(
-                index = index,
-                title = chapter.title,
-                charCount = chapter.content.length,
-                textFileName = fileName
+        val bookDir = File(booksDir, bookId)
+        try {
+            val parsed = NovelImportRouter.parseFromUri(appContext, uri, preferredDisplayName)
+            bookDir.mkdirs()
+            val coverPath = writeCoverIfPresent(bookDir, parsed.coverBytes, parsed.coverExtension)
+            val chapterMetas = parsed.chapters.mapIndexed { index, chapter ->
+                val fileName = String.format(Locale.US, "chapter_%04d.txt", index)
+                File(bookDir, fileName).writeText(chapter.content)
+                AudiobookChapterMeta(
+                    index = index,
+                    title = chapter.title,
+                    charCount = chapter.content.length,
+                    textFileName = fileName
+                )
+            }
+            val sourceName = preferredDisplayName?.takeIf { it.isNotBlank() }
+                ?: uri.lastPathSegment?.substringAfterLast('/').orEmpty()
+            val record = AudiobookRecord(
+                id = bookId,
+                title = parsed.title,
+                author = parsed.author,
+                format = parsed.format,
+                coverFilePath = coverPath,
+                sourceFileName = sourceName,
+                importedAtMs = System.currentTimeMillis(),
+                chapters = chapterMetas
             )
+            ioMutex.withLock {
+                val updated = listOf(record) + _booksFlow.value
+                persistCatalog(updated)
+            }
+            record
+        } catch (oom: OutOfMemoryError) {
+            bookDir.deleteRecursively()
+            throw IllegalStateException("文件过大或内存不足，无法导入", oom)
+        } catch (t: Throwable) {
+            bookDir.deleteRecursively()
+            throw t
         }
-        val sourceName = preferredDisplayName?.takeIf { it.isNotBlank() }
-            ?: uri.lastPathSegment?.substringAfterLast('/').orEmpty()
-        val record = AudiobookRecord(
-            id = bookId,
-            title = parsed.title,
-            author = parsed.author,
-            format = parsed.format,
-            coverFilePath = coverPath,
-            sourceFileName = sourceName,
-            importedAtMs = System.currentTimeMillis(),
-            chapters = chapterMetas
-        )
-        ioMutex.withLock {
-            val updated = listOf(record) + _booksFlow.value
-            persistCatalog(updated)
-        }
-        record
     }
 
     suspend fun deleteBook(bookId: String) = withContext(Dispatchers.IO) {
@@ -145,8 +154,43 @@ class AudiobookRepository(private val context: Context) {
     fun chapterCacheBaseName(chapterIndex: Int, signature: String): String =
         String.format(Locale.US, "ch_%04d_%s", chapterIndex, signature)
 
-    fun isChapterCached(bookId: String, chapterIndex: Int, signature: String): Boolean =
-        findCachedChapter(bookId, chapterIndex, signature) != null
+    fun isChapterCached(bookId: String, chapterIndex: Int, signature: String): Boolean {
+        val dir = File(cacheDir, bookId)
+        if (!dir.exists()) return false
+        val base = chapterCacheBaseName(chapterIndex, signature)
+        val mp3File = File(dir, "$base.mp3")
+        val wavFile = File(dir, "$base.wav")
+        return (mp3File.exists() && mp3File.length() > 0L) ||
+            (wavFile.exists() && wavFile.length() > 0L)
+    }
+
+    fun readChapterLrcOrFallback(bookId: String, chapterIndex: Int, signature: String): String {
+        val dir = File(cacheDir, bookId)
+        val lrcFile = File(dir, "${chapterCacheBaseName(chapterIndex, signature)}.lrc")
+        if (lrcFile.exists()) {
+            val text = runCatching { lrcFile.readText() }.getOrDefault("")
+            if (text.isNotBlank()) return text
+        }
+        val chapterTitle = getBook(bookId)?.chapters?.getOrNull(chapterIndex)?.title.orEmpty()
+        val paragraphs = runCatching { readChapterParagraphs(bookId, chapterIndex) }.getOrDefault(emptyList())
+        if (paragraphs.isEmpty()) {
+            return if (chapterTitle.isNotBlank()) "[00:00.00]$chapterTitle" else ""
+        }
+        return buildString {
+            var elapsedMs = 0L
+            if (chapterTitle.isNotBlank()) {
+                append("[00:00.00]").append(chapterTitle).append('\n')
+                elapsedMs += 2_000L
+            }
+            paragraphs.take(120).forEach { para ->
+                val mm = (elapsedMs / 60_000L)
+                val ss = (elapsedMs % 60_000L) / 1000L
+                val cs = (elapsedMs % 1000L) / 10L
+                append(String.format(Locale.US, "[%02d:%02d.%02d]%s\n", mm, ss, cs, para))
+                elapsedMs += (para.length * 160L).coerceIn(2_000L, 12_000L)
+            }
+        }
+    }
 
     fun findCachedChapter(
         bookId: String,

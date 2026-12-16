@@ -91,15 +91,21 @@ internal object EdgeTtsProtocol {
         rate: Float,
         pitch: Float,
         text: String,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        pitchOffsetHz: Int = 0,
+        rateOffsetPercent: Int = 0,
+        localeHint: String? = null
     ): String {
         val timestamp = formatJsDate(nowMillis)
-        val ratePercent = ((rate.coerceIn(0.5f, 2.0f) - 1.0f) * 100f).roundToInt()
-        val pitchHz = ((pitch.coerceIn(0.5f, 1.5f) - 1.0f) * 50f).roundToInt()
-        val rateStr = if (ratePercent >= 0) "+$ratePercent%" else "$ratePercent%"
-        val pitchStr = if (pitchHz >= 0) "+${pitchHz}Hz" else "${pitchHz}Hz"
+        val baseRatePercent = ((rate.coerceIn(0.5f, 2.0f) - 1.0f) * 100f).roundToInt()
+        val basePitchHz = ((pitch.coerceIn(0.5f, 1.5f) - 1.0f) * 50f).roundToInt()
+        val totalRatePercent = (baseRatePercent + rateOffsetPercent).coerceIn(-50, 100)
+        val totalPitchHz = (basePitchHz + pitchOffsetHz).coerceIn(-30, 30)
+        val rateStr = if (totalRatePercent >= 0) "+$totalRatePercent%" else "$totalRatePercent%"
+        val pitchStr = if (totalPitchHz >= 0) "+${totalPitchHz}Hz" else "${totalPitchHz}Hz"
         val escapedText = escapeXml(sanitizeSsmlText(text))
-        val lang = voiceId.split('-').take(2).joinToString("-").ifBlank { "zh-CN" }
+        val lang = localeHint?.takeIf { it.isNotBlank() }
+            ?: voiceId.split('-').take(2).joinToString("-").ifBlank { "zh-CN" }
         val ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='$lang'>" +
             "<voice name='$voiceId'>" +
             "<prosody pitch='$pitchStr' rate='$rateStr' volume='+0%'>$escapedText</prosody>" +

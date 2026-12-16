@@ -35,6 +35,8 @@ import moe.ouom.neriplayer.audiobook.audio.AudioSegmentMerger
 import moe.ouom.neriplayer.audiobook.audio.LrcTimelineBuilder
 import moe.ouom.neriplayer.audiobook.audio.TimedTextLine
 import moe.ouom.neriplayer.audiobook.schema.AudiobookTtsSettings
+import moe.ouom.neriplayer.audiobook.schema.EdgeVoiceCatalog
+import moe.ouom.neriplayer.audiobook.schema.EdgeVoicePreset
 import moe.ouom.neriplayer.audiobook.schema.SynthesizedAudioChapter
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -64,11 +66,17 @@ internal class EdgeTtsSynthesizer(
         fileBaseName: String,
         onProgress: (Float) -> Unit
     ): SynthesizedAudioChapter = withContext(Dispatchers.IO) {
-        val allParagraphs = buildList {
-            if (chapterTitle.isNotBlank()) add(chapterTitle)
-            addAll(paragraphs)
+        val preset = EdgeVoiceCatalog.findByPresetOrVoiceId(settings.edgePresetId, settings.edgeVoiceId)
+        val hasTitle = chapterTitle.isNotBlank()
+        val bodyParagraphs = if (hasTitle) paragraphs else emptyList()
+        val chunks = buildList {
+            if (hasTitle) {
+                addAll(LrcTimelineBuilder.splitIntoSynthesisChunks(listOf(chapterTitle), maxCharsPerChunk = 580))
+                addAll(LrcTimelineBuilder.splitIntoSynthesisChunks(bodyParagraphs, maxCharsPerChunk = 580))
+            } else {
+                addAll(LrcTimelineBuilder.splitIntoSynthesisChunks(paragraphs, maxCharsPerChunk = 580))
+            }
         }
-        val chunks = LrcTimelineBuilder.splitIntoSynthesisChunks(allParagraphs, maxCharsPerChunk = 950)
         if (chunks.isEmpty()) {
             throw TtsSynthesisException("章节正文为空")
         }
@@ -79,7 +87,7 @@ internal class EdgeTtsSynthesizer(
             chunks.mapIndexed { index, chunk ->
                 async {
                     semaphore.withPermit {
-                        val rawResult = synthesizeChunkWithRetry(chunk.combinedText, settings)
+                        val rawResult = synthesizeChunkWithRetry(chunk.combinedText, settings, preset)
                         val tempFile = File(outputDir, "${fileBaseName}_seg_$index.mp3")
                         tempFile.writeBytes(rawResult.mp3Bytes)
                         val durMs = AudioSegmentMerger.probeDurationMs(tempFile, fallbackBitrateKbps = 48)
@@ -101,6 +109,18 @@ internal class EdgeTtsSynthesizer(
             mp3Segments += chunkResult.mp3Bytes
             timedLines += alignChunkLines(chunk.lines, elapsedMs, chunkResult.durationMs, chunkResult.boundaries)
             elapsedMs += chunkResult.durationMs
+            if (settings.storytellingPauseEnabled && index < chunks.lastIndex) {
+                val pauseTargetMs = if (hasTitle && index == 0) {
+                    maxOf(preset.paragraphPauseMs + 72, 504)
+                } else {
+                    preset.paragraphPauseMs
+                }
+                val silenceBytes = AudioSegmentMerger.buildSilenceMp324k48kMono(pauseTargetMs)
+                if (silenceBytes.isNotEmpty()) {
+                    mp3Segments += silenceBytes
+                    elapsedMs += (silenceBytes.size / 144) * 24L
+                }
+            }
         }
 
         val finalFile = File(outputDir, "$fileBaseName.mp3")
@@ -121,7 +141,8 @@ internal class EdgeTtsSynthesizer(
         settings: AudiobookTtsSettings,
         outputDir: File
     ): File = withContext(Dispatchers.IO) {
-        val result = synthesizeChunkWithRetry(previewText, settings)
+        val preset = EdgeVoiceCatalog.findByPresetOrVoiceId(settings.edgePresetId, settings.edgeVoiceId)
+        val result = synthesizeChunkWithRetry(previewText, settings, preset)
         outputDir.mkdirs()
         val previewFile = File(outputDir, "preview_edge.mp3")
         previewFile.writeBytes(result.mp3Bytes)
@@ -147,13 +168,14 @@ internal class EdgeTtsSynthesizer(
 
     private suspend fun synthesizeChunkWithRetry(
         text: String,
-        settings: AudiobookTtsSettings
+        settings: AudiobookTtsSettings,
+        preset: EdgeVoicePreset
     ): EdgeChunkAudio {
         var lastError: Throwable? = null
         repeat(3) { attemptIndex ->
             val attempt = runCatching {
                 withTimeout(35_000L) {
-                    synthesizeChunkOnce(text, settings)
+                    synthesizeChunkOnce(text, settings, preset)
                 }
             }
             attempt.onSuccess { return it }
@@ -168,7 +190,8 @@ internal class EdgeTtsSynthesizer(
 
     private suspend fun synthesizeChunkOnce(
         text: String,
-        settings: AudiobookTtsSettings
+        settings: AudiobookTtsSettings,
+        preset: EdgeVoicePreset
     ): EdgeChunkAudio {
         val connectionId = UUID.randomUUID().toString().replace("-", "")
         val requestId = UUID.randomUUID().toString().replace("-", "")
@@ -189,10 +212,13 @@ internal class EdgeTtsSynthesizer(
                 webSocket.send(
                     EdgeTtsProtocol.buildSsmlMessage(
                         requestId = requestId,
-                        voiceId = settings.edgeVoiceId,
+                        voiceId = preset.id,
                         rate = settings.speechRate,
                         pitch = settings.pitch,
-                        text = text
+                        text = text,
+                        pitchOffsetHz = preset.pitchOffsetHz,
+                        rateOffsetPercent = preset.rateOffsetPercent,
+                        localeHint = preset.locale
                     )
                 )
             }

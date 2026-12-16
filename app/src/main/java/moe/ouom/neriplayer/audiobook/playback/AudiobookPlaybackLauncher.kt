@@ -25,6 +25,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,9 +33,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import moe.ouom.neriplayer.audiobook.audio.LrcTimelineBuilder
 import moe.ouom.neriplayer.audiobook.schema.AudiobookRecord
 import moe.ouom.neriplayer.audiobook.schema.AudiobookSynthesisStatus
 import moe.ouom.neriplayer.audiobook.schema.AudiobookTtsSettings
@@ -45,8 +47,10 @@ import moe.ouom.neriplayer.audiobook.storage.AudiobookFolderScanSummary
 import moe.ouom.neriplayer.audiobook.storage.AudiobookFolderScanner
 import moe.ouom.neriplayer.audiobook.storage.AudiobookRepository
 import moe.ouom.neriplayer.audiobook.storage.AudiobookTtsPreferences
+import moe.ouom.neriplayer.audiobook.storage.AudiobookVoiceLibraryRepository
 import moe.ouom.neriplayer.audiobook.tts.CompositeTtsSynthesizer
 import moe.ouom.neriplayer.audiobook.tts.PreviewSynthesisResult
+import moe.ouom.neriplayer.audiobook.tts.SystemTtsEngineInfo
 import moe.ouom.neriplayer.audiobook.tts.SystemTtsVoiceInfo
 import moe.ouom.neriplayer.common.logging.NPLogger
 import moe.ouom.neriplayer.core.player.PlayerManager
@@ -62,9 +66,14 @@ import kotlin.math.absoluteValue
 
 class AudiobookPlaybackLauncher private constructor(context: Context) {
     private val appContext = context.applicationContext
-    private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        NPLogger.e("NERI-AudiobookLauncher", "Uncaught coroutine error", throwable)
+    }
+    private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob() + scopeExceptionHandler)
+    private val reloadMutex = Mutex()
     val repository = AudiobookRepository(appContext)
     val ttsPrefs = AudiobookTtsPreferences(appContext)
+    val voiceLibrary = AudiobookVoiceLibraryRepository(appContext)
     private val folderScanner = AudiobookFolderScanner(appContext, repository)
 
     // 专用 TTS 网络客户端：不挂载 B 站/YouTube/Subsonic 业务拦截器，保留代理与长 WebSocket 心跳
@@ -78,7 +87,9 @@ class AudiobookPlaybackLauncher private constructor(context: Context) {
         .retryOnConnectionFailure(true)
         .build()
 
-    private val synthesizer = CompositeTtsSynthesizer(appContext, ttsOkHttpClient)
+    private val synthesizer = CompositeTtsSynthesizer(appContext, ttsOkHttpClient) { id ->
+        voiceLibrary.findProfile(id)
+    }
     private val coordinator = AudiobookSynthesisCoordinator(repository, ttsPrefs, synthesizer)
     private val localServer = AudiobookLocalHttpServer { bookId, chapterIndex, sig ->
         val settings = ttsPrefs.current()
@@ -132,8 +143,10 @@ class AudiobookPlaybackLauncher private constructor(context: Context) {
         if (PlayerManager.isPlayingFlow.value) {
             PlayerManager.pause()
         }
-        val sampleText = "欢迎使用音理播放器有声小说功能，祝您听书愉快。"
-        val previewDir = File(appContext.cacheDir, "audiobook_preview")
+        val sampleText = "欢迎使用音理播放器有声小说功能，说书听书更沉浸，祝您聆听愉快。"
+        val previewDir = File(appContext.cacheDir, "audiobook_preview").apply {
+            if (exists()) listFiles()?.forEach { runCatching { it.delete() } }
+        }
         val synthResult = synthesizer.synthesizePreviewWithFallback(sampleText, settings, previewDir)
         if (synthResult.spokeDirectly) {
             return synthResult
@@ -154,6 +167,68 @@ class AudiobookPlaybackLauncher private constructor(context: Context) {
         }
     }
 
+    suspend fun playReferenceAudioClip(filePath: String) {
+        stopPreview()
+        if (PlayerManager.isPlayingFlow.value) {
+            PlayerManager.pause()
+        }
+        val file = File(filePath)
+        if (!file.exists() || file.length() <= 0L) {
+            throw IllegalStateException("找不到本地参考音频文件")
+        }
+        playPreviewFile(file)
+    }
+
+    suspend fun applySettingsAndReloadIfPlaying(newSettings: AudiobookTtsSettings): Boolean {
+        ttsPrefs.update { newSettings }
+        val currentSong = PlayerManager.currentSongFlow.value ?: return false
+        val bookId = currentSong.playlistContextId
+            ?.takeIf { it.startsWith(AUDIOBOOK_CONTEXT_PREFIX) }
+            ?.removePrefix(AUDIOBOOK_CONTEXT_PREFIX)
+            ?: return false
+        val chapterIndex = currentSong.subAudioId?.toIntOrNull() ?: return false
+
+        return reloadMutex.withLock {
+            stopPreview()
+            ensurePlayerObserverStarted()
+            localServer.ensureStarted()
+            val book = repository.getBook(bookId) ?: return@withLock false
+            val targetIndex = chapterIndex.coerceIn(0, (book.chapters.size - 1).coerceAtLeast(0))
+            val oldPosMs = PlayerManager.playbackPositionFlow.value.coerceAtLeast(0L)
+            val oldDurMs = PlayerManager.playbackDurationFlow.value
+                .takeIf { it > 0L }
+                ?: currentSong.durationMs.coerceAtLeast(0L)
+            val progressRatio = if (oldDurMs > 0L) {
+                (oldPosMs.toDouble() / oldDurMs.toDouble()).coerceIn(0.0, 0.99)
+            } else {
+                0.0
+            }
+
+            val signature = newSettings.cacheSignature()
+            val synthesized = coordinator.ensureChapterSynthesized(
+                bookId = bookId,
+                chapterIndex = targetIndex,
+                settings = newSettings,
+                reportUiProgress = true
+            )
+            val queue = buildBookSongQueue(book, targetIndex, signature, synthesized)
+            val targetPosMs = if (synthesized.durationMs > 0L && progressRatio > 0.0) {
+                (synthesized.durationMs * progressRatio)
+                    .toLong()
+                    .coerceIn(0L, (synthesized.durationMs - 800L).coerceAtLeast(0L))
+            } else {
+                oldPosMs
+            }
+            PlayerManager.playPlaylist(queue, targetIndex)
+            if (targetPosMs > 0L) {
+                PlayerManager.seekTo(targetPosMs)
+            }
+            repository.updateReadingProgress(bookId, targetIndex, targetPosMs)
+            coordinator.scheduleNextChapterPreSynthesis(bookId, targetIndex)
+            true
+        }
+    }
+
     fun stopPreview() {
         previewPlayer?.let { mp ->
             runCatching { mp.stop() }
@@ -164,7 +239,10 @@ class AudiobookPlaybackLauncher private constructor(context: Context) {
         synthesizer.stopDirectSystemPreview()
     }
 
-    suspend fun querySystemVoices(): List<SystemTtsVoiceInfo> = synthesizer.querySystemVoices()
+    suspend fun querySystemEngines(): List<SystemTtsEngineInfo> = synthesizer.querySystemEngines()
+
+    suspend fun querySystemVoices(enginePackage: String = ""): List<SystemTtsVoiceInfo> =
+        synthesizer.querySystemVoices(enginePackage)
 
     fun clearSynthesisStatus() = coordinator.clearStatus()
 
@@ -174,36 +252,37 @@ class AudiobookPlaybackLauncher private constructor(context: Context) {
         synthesized: SynthesizedAudioChapter
     ) {
         scope.launch {
-            val current = PlayerManager.currentSongFlow.value ?: return@launch
-            if (current.audioId != bookId || current.subAudioId?.toIntOrNull() != chapterIndex) return@launch
-            val updated = current.copy(
-                matchedLyric = synthesized.lrcText.ifBlank { current.matchedLyric },
-                lyricSyncEdited = true,
-                durationMs = synthesized.durationMs.takeIf { it > 0L } ?: current.durationMs
-            )
-            if (updated != current) {
-                PlayerManager.hydrateSongMetadata(current, updated)
+            runCatching {
+                val current = PlayerManager.currentSongFlow.value ?: return@runCatching
+                if (current.audioId != bookId || current.subAudioId?.toIntOrNull() != chapterIndex) return@runCatching
+                val updated = current.copy(
+                    matchedLyric = synthesized.lrcText.ifBlank { current.matchedLyric },
+                    lyricSyncEdited = true,
+                    durationMs = synthesized.durationMs.takeIf { it > 0L } ?: current.durationMs
+                )
+                if (updated != current) {
+                    PlayerManager.hydrateSongMetadata(current, updated)
+                }
             }
         }
     }
 
-    private fun buildBookSongQueue(
+    private suspend fun buildBookSongQueue(
         book: AudiobookRecord,
         activeIndex: Int,
         signature: String,
         activeSynthesized: SynthesizedAudioChapter
-    ): List<SongItem> {
+    ): List<SongItem> = withContext(Dispatchers.IO) {
         val coverUrl = book.coverFilePath?.let { File(it).toURI().toString() }
-        return book.chapters.map { chapter ->
-            val cached = if (chapter.index == activeIndex) {
-                activeSynthesized
+        book.chapters.map { chapter ->
+            val isActive = chapter.index == activeIndex
+            val lyric = if (isActive) {
+                activeSynthesized.lrcText.takeIf { it.isNotBlank() }
+                    ?: repository.readChapterLrcOrFallback(book.id, chapter.index, signature)
             } else {
-                repository.findCachedChapter(book.id, chapter.index, signature)
+                null
             }
-            val lyric = cached?.lrcText?.takeIf { it.isNotBlank() }
-                ?: LrcTimelineBuilder.buildFallbackPlainLrc(
-                    repository.readChapterParagraphs(book.id, chapter.index)
-                )
+            val duration = if (isActive) activeSynthesized.durationMs else 0L
             val streamUrl = localServer.buildChapterUrl(book.id, chapter.index, signature)
             val stableNumericId = ("ab:${book.id}:${chapter.index}:$signature".hashCode().toLong().absoluteValue) + 9_000_000_000L
             SongItem(
@@ -212,10 +291,10 @@ class AudiobookPlaybackLauncher private constructor(context: Context) {
                 artist = "${book.title} · ${book.author}",
                 album = book.title,
                 albumId = book.id.hashCode().toLong().absoluteValue,
-                durationMs = cached?.durationMs ?: 0L,
+                durationMs = duration,
                 coverUrl = coverUrl,
                 matchedLyric = lyric,
-                lyricSyncEdited = true,
+                lyricSyncEdited = isActive,
                 channelId = ListenTogetherChannels.LOCAL,
                 audioId = book.id,
                 subAudioId = chapter.index.toString(),
@@ -230,27 +309,45 @@ class AudiobookPlaybackLauncher private constructor(context: Context) {
         observerStarted = true
         scope.launch {
             PlayerManager.currentSongFlow.collect { song ->
-                val bookId = song?.playlistContextId
-                    ?.takeIf { it.startsWith(AUDIOBOOK_CONTEXT_PREFIX) }
-                    ?.removePrefix(AUDIOBOOK_CONTEXT_PREFIX)
-                    ?: return@collect
-                val chapterIndex = song.subAudioId?.toIntOrNull() ?: return@collect
-                repository.updateReadingProgress(bookId, chapterIndex, PlayerManager.playbackPositionFlow.value)
-                coordinator.scheduleNextChapterPreSynthesis(bookId, chapterIndex)
+                runCatching {
+                    val bookId = song?.playlistContextId
+                        ?.takeIf { it.startsWith(AUDIOBOOK_CONTEXT_PREFIX) }
+                        ?.removePrefix(AUDIOBOOK_CONTEXT_PREFIX)
+                        ?: return@runCatching
+                    val chapterIndex = song.subAudioId?.toIntOrNull() ?: return@runCatching
+                    repository.updateReadingProgress(bookId, chapterIndex, PlayerManager.playbackPositionFlow.value)
+                    coordinator.scheduleNextChapterPreSynthesis(bookId, chapterIndex)
+                    if (song.matchedLyric.isNullOrBlank()) {
+                        val sig = ttsPrefs.current().cacheSignature()
+                        val fallbackLrc = withContext(Dispatchers.IO) {
+                            repository.readChapterLrcOrFallback(bookId, chapterIndex, sig)
+                        }
+                        if (fallbackLrc.isNotBlank() && PlayerManager.currentSongFlow.value?.id == song.id) {
+                            PlayerManager.hydrateSongMetadata(
+                                song,
+                                song.copy(matchedLyric = fallbackLrc, lyricSyncEdited = true)
+                            )
+                        }
+                    }
+                }.onFailure { err ->
+                    NPLogger.w("NERI-AudiobookLauncher", "currentSongFlow observer failed: ${err.message}")
+                }
             }
         }
         scope.launch {
             var lastSavedPos = -1L
             PlayerManager.playbackPositionFlow.collect { pos ->
-                val song = PlayerManager.currentSongFlow.value ?: return@collect
-                val bookId = song.playlistContextId
-                    ?.takeIf { it.startsWith(AUDIOBOOK_CONTEXT_PREFIX) }
-                    ?.removePrefix(AUDIOBOOK_CONTEXT_PREFIX)
-                    ?: return@collect
-                val chapterIndex = song.subAudioId?.toIntOrNull() ?: return@collect
-                if ((pos - lastSavedPos).absoluteValue >= 5_000L) {
-                    lastSavedPos = pos
-                    repository.updateReadingProgress(bookId, chapterIndex, pos)
+                runCatching {
+                    val song = PlayerManager.currentSongFlow.value ?: return@runCatching
+                    val bookId = song.playlistContextId
+                        ?.takeIf { it.startsWith(AUDIOBOOK_CONTEXT_PREFIX) }
+                        ?.removePrefix(AUDIOBOOK_CONTEXT_PREFIX)
+                        ?: return@runCatching
+                    val chapterIndex = song.subAudioId?.toIntOrNull() ?: return@runCatching
+                    if ((pos - lastSavedPos).absoluteValue >= 5_000L) {
+                        lastSavedPos = pos
+                        repository.updateReadingProgress(bookId, chapterIndex, pos)
+                    }
                 }
             }
         }
@@ -274,6 +371,11 @@ class AudiobookPlaybackLauncher private constructor(context: Context) {
                         .build()
                 )
                 setOnPreparedListener { player ->
+                    if (previewPlayer !== player) {
+                        runCatching { player.release() }
+                        if (!started.isCompleted) started.cancel()
+                        return@setOnPreparedListener
+                    }
                     runCatching {
                         player.start()
                         _isPreviewPlayingFlow.value = true
@@ -318,7 +420,7 @@ class AudiobookPlaybackLauncher private constructor(context: Context) {
     }
 
     companion object {
-        private const val AUDIOBOOK_CONTEXT_PREFIX = "audiobook:"
+        internal const val AUDIOBOOK_CONTEXT_PREFIX = "audiobook:"
 
         @Volatile
         private var instance: AudiobookPlaybackLauncher? = null

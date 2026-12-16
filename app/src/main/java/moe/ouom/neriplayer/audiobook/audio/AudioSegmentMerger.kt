@@ -54,6 +54,22 @@ internal object AudioSegmentMerger {
         return mp3Bytes
     }
 
+    fun buildSilenceMp324k48kMono(durationMs: Int): ByteArray {
+        if (durationMs <= 0) return ByteArray(0)
+        // MPEG-2 Layer III, 48 kbps, 24000 Hz, Mono, no padding => 144 bytes / 24 ms per frame.
+        val frameSize = 144
+        val frameCount = ((durationMs + 12) / 24).coerceAtLeast(1)
+        val out = ByteArray(frameSize * frameCount)
+        for (i in 0 until frameCount) {
+            val offset = i * frameSize
+            out[offset] = 0xFF.toByte()
+            out[offset + 1] = 0xF3.toByte()
+            out[offset + 2] = 0x64.toByte()
+            out[offset + 3] = 0xC4.toByte()
+        }
+        return out
+    }
+
     fun mergeMp3Segments(segments: List<ByteArray>, outputFile: File) {
         outputFile.parentFile?.mkdirs()
         val tempFile = File(outputFile.parentFile, "${outputFile.name}.tmp")

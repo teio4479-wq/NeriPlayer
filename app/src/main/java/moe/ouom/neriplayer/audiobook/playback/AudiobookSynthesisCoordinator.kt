@@ -22,6 +22,7 @@ package moe.ouom.neriplayer.audiobook.playback
  */
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,7 +45,10 @@ internal class AudiobookSynthesisCoordinator(
     private val ttsPrefs: AudiobookTtsPreferences,
     private val synthesizer: CompositeTtsSynthesizer
 ) {
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        NPLogger.e("NERI-AudiobookTTS", "Uncaught coroutine error in synthesis coordinator", throwable)
+    }
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob() + exceptionHandler)
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<SynthesizedAudioChapter>>()
 
     private val _synthesisStatusFlow = MutableStateFlow<AudiobookSynthesisStatus?>(null)

@@ -43,6 +43,7 @@ import moe.ouom.neriplayer.ui.animation.LocalSharedCoverFlight
 import moe.ouom.neriplayer.ui.animation.SharedCoverFlightState
 import moe.ouom.neriplayer.util.media.RetainedPlaybackCoverBitmapCache
 import moe.ouom.neriplayer.ui.theme.NeriTheme
+import moe.ouom.neriplayer.ui.screen.audiobook.AudiobookNowPlayingVoiceOverlay
 import moe.ouom.neriplayer.ui.util.hasKnownEmptyLocalCover
 import moe.ouom.neriplayer.util.platform.PHONE_SMALLEST_SCREEN_WIDTH_DP
 
@@ -184,6 +185,11 @@ internal fun AppNowPlayingOverlay(
                 CompositionLocalProvider(LocalMiniPlayerHeight provides 0.dp) {
                     content()
                 }
+
+                AudiobookNowPlayingVoiceOverlay(
+                    visible = visible,
+                    fallbackSong = cover.song
+                )
             }
         }
     }

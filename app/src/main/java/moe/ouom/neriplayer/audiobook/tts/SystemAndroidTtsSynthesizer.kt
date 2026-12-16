@@ -47,6 +47,11 @@ data class SystemTtsVoiceInfo(
     val localeLabel: String
 )
 
+data class SystemTtsEngineInfo(
+    val packageName: String,
+    val label: String
+)
+
 internal class SystemAndroidTtsSynthesizer(
     private val context: Context
 ) : TtsSynthesizer {
@@ -55,6 +60,9 @@ internal class SystemAndroidTtsSynthesizer(
 
     @Volatile
     private var cachedTts: TextToSpeech? = null
+
+    @Volatile
+    private var cachedEnginePackage: String = ""
 
     override suspend fun synthesizeChapter(
         chapterTitle: String,
@@ -81,7 +89,7 @@ internal class SystemAndroidTtsSynthesizer(
         try {
             chunks.forEachIndexed { idx, chunk ->
                 val wavFile = File(tempDir, "part_$idx.wav")
-                synthesizeToFileAwait(tts, chunk.combinedText, wavFile)
+                synthesizeToFileAwait(tts, chunk.combinedText, wavFile, settings)
                 val durMs = withContext(Dispatchers.IO) {
                     AudioSegmentMerger.readWavDurationMs(wavFile).coerceAtLeast(250L)
                 }
@@ -111,9 +119,9 @@ internal class SystemAndroidTtsSynthesizer(
         outputDir: File
     ): File = ttsMutex.withLock {
         withContext(Dispatchers.IO) { outputDir.mkdirs() }
-        val outFile = File(outputDir, "preview_system.wav")
+        val outFile = File(outputDir, "preview_system_${System.currentTimeMillis()}.wav")
         val tts = ensureInitializedMain(settings)
-        synthesizeToFileAwait(tts, previewText, outFile)
+        synthesizeToFileAwait(tts, previewText, outFile, settings)
         outFile
     }
 
@@ -121,18 +129,27 @@ internal class SystemAndroidTtsSynthesizer(
         previewText: String,
         settings: AudiobookTtsSettings
     ) = ttsMutex.withLock {
-        val tts = ensureInitializedMain(settings)
+        var tts = ensureInitializedMain(settings)
         val utteranceId = UUID.randomUUID().toString()
         val deferred = CompletableDeferred<Unit>()
         callbacks[utteranceId] = deferred
-        val enqueueResult = withContext(Dispatchers.Main) {
-            tts.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            tts.speak(previewText, TextToSpeech.QUEUE_FLUSH, Bundle(), utteranceId)
+        var enqueueResult = withContext(Dispatchers.Main) {
+            runCatching {
+                tts.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                tts.speak(previewText, TextToSpeech.QUEUE_FLUSH, Bundle(), utteranceId)
+            }.getOrDefault(TextToSpeech.ERROR)
+        }
+        if (enqueueResult != TextToSpeech.SUCCESS) {
+            invalidateCachedTtsMain()
+            tts = ensureInitializedMain(settings)
+            enqueueResult = withContext(Dispatchers.Main) {
+                tts.speak(previewText, TextToSpeech.QUEUE_FLUSH, Bundle(), utteranceId)
+            }
         }
         if (enqueueResult != TextToSpeech.SUCCESS) {
             callbacks.remove(utteranceId)
@@ -151,9 +168,29 @@ internal class SystemAndroidTtsSynthesizer(
         }
     }
 
-    suspend fun queryInstalledChineseVoices(): List<SystemTtsVoiceInfo> = ttsMutex.withLock {
+    suspend fun queryInstalledEngines(): List<SystemTtsEngineInfo> = ttsMutex.withLock {
         runCatching {
-            val tts = ensureInitializedMain(AudiobookTtsSettings())
+            val tts = cachedTts ?: ensureInitializedMain(
+                AudiobookTtsSettings(systemEnginePackage = cachedEnginePackage)
+            )
+            withContext(Dispatchers.Main) {
+                tts.engines.orEmpty()
+                    .map { info ->
+                        SystemTtsEngineInfo(
+                            packageName = info.name.orEmpty(),
+                            label = info.label?.takeIf { it.isNotBlank() } ?: info.name.orEmpty()
+                        )
+                    }
+                    .filter { it.packageName.isNotBlank() }
+                    .distinctBy { it.packageName }
+                    .sortedBy { it.label }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun queryInstalledChineseVoices(enginePackage: String = ""): List<SystemTtsVoiceInfo> = ttsMutex.withLock {
+        runCatching {
+            val tts = ensureInitializedMain(AudiobookTtsSettings(systemEnginePackage = enginePackage))
             withContext(Dispatchers.Main) {
                 tts.voices.orEmpty()
                     .filter { voice ->
@@ -171,18 +208,41 @@ internal class SystemAndroidTtsSynthesizer(
         }.getOrDefault(emptyList())
     }
 
+    private suspend fun invalidateCachedTtsMain() {
+        val prev = cachedTts
+        cachedTts = null
+        cachedEnginePackage = ""
+        if (prev != null) {
+            withContext(Dispatchers.Main) { runCatching { prev.shutdown() } }
+        }
+    }
+
     private suspend fun ensureInitializedMain(settings: AudiobookTtsSettings): TextToSpeech {
+        val targetPackage = settings.systemEnginePackage.trim()
         val existing = cachedTts
-        if (existing != null) {
-            withContext(Dispatchers.Main) { configureTtsVoice(existing, settings) }
-            return existing
+        if (existing != null && cachedEnginePackage == targetPackage) {
+            val alive = withContext(Dispatchers.Main) {
+                runCatching {
+                    configureTtsVoice(existing, settings)
+                    true
+                }.getOrDefault(false)
+            }
+            if (alive) return existing
+            invalidateCachedTtsMain()
+        } else if (existing != null) {
+            invalidateCachedTtsMain()
         }
 
         val initDeferred = CompletableDeferred<Int>()
         val created = withContext(Dispatchers.Main) {
             lateinit var holder: TextToSpeech
-            holder = TextToSpeech(context.applicationContext) { status ->
+            val listener = TextToSpeech.OnInitListener { status ->
                 initDeferred.complete(status)
+            }
+            holder = if (targetPackage.isNotBlank()) {
+                TextToSpeech(context.applicationContext, listener, targetPackage)
+            } else {
+                TextToSpeech(context.applicationContext, listener)
             }
             holder
         }
@@ -191,7 +251,7 @@ internal class SystemAndroidTtsSynthesizer(
             withTimeout(12_000L) { initDeferred.await() }
         } catch (t: Throwable) {
             withContext(Dispatchers.Main) { runCatching { created.shutdown() } }
-            throw TtsSynthesisException("系统 TTS 服务响应超时，请确认系统已安装或启用文字转语音引擎", t)
+            throw TtsSynthesisException("系统 TTS 服务响应超时，请确认已安装并启用所选语音引擎", t)
         }
 
         if (status != TextToSpeech.SUCCESS) {
@@ -204,6 +264,7 @@ internal class SystemAndroidTtsSynthesizer(
             configureTtsVoice(created, settings)
         }
         cachedTts = created
+        cachedEnginePackage = targetPackage
         return created
     }
 
@@ -258,7 +319,8 @@ internal class SystemAndroidTtsSynthesizer(
     private suspend fun synthesizeToFileAwait(
         tts: TextToSpeech,
         text: String,
-        targetFile: File
+        targetFile: File,
+        settings: AudiobookTtsSettings
     ) {
         withContext(Dispatchers.IO) {
             targetFile.parentFile?.mkdirs()
@@ -267,8 +329,17 @@ internal class SystemAndroidTtsSynthesizer(
         val utteranceId = UUID.randomUUID().toString()
         val deferred = CompletableDeferred<Unit>()
         callbacks[utteranceId] = deferred
-        val code = withContext(Dispatchers.Main) {
-            tts.synthesizeToFile(text, Bundle(), targetFile, utteranceId)
+        var activeTts = tts
+        var code = withContext(Dispatchers.Main) {
+            runCatching { activeTts.synthesizeToFile(text, Bundle(), targetFile, utteranceId) }
+                .getOrDefault(TextToSpeech.ERROR)
+        }
+        if (code != TextToSpeech.SUCCESS) {
+            invalidateCachedTtsMain()
+            activeTts = ensureInitializedMain(settings)
+            code = withContext(Dispatchers.Main) {
+                activeTts.synthesizeToFile(text, Bundle(), targetFile, utteranceId)
+            }
         }
         if (code != TextToSpeech.SUCCESS) {
             callbacks.remove(utteranceId)

@@ -24,6 +24,7 @@ package moe.ouom.neriplayer.audiobook.tts
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import moe.ouom.neriplayer.audiobook.schema.AudiobookTtsSettings
+import moe.ouom.neriplayer.audiobook.schema.ImportedVoiceProfile
 import moe.ouom.neriplayer.audiobook.schema.SynthesizedAudioChapter
 import moe.ouom.neriplayer.audiobook.schema.TtsEngineKind
 import moe.ouom.neriplayer.common.logging.NPLogger
@@ -39,12 +40,13 @@ data class PreviewSynthesisResult(
 
 internal class CompositeTtsSynthesizer(
     context: Context,
-    httpClient: OkHttpClient
+    httpClient: OkHttpClient,
+    voiceProfileProvider: (String) -> ImportedVoiceProfile? = { null }
 ) : TtsSynthesizer {
     private val edge = EdgeTtsSynthesizer(httpClient)
     private val google = GoogleTranslateTtsSynthesizer(httpClient)
     private val system = SystemAndroidTtsSynthesizer(context)
-    private val custom = CustomHttpTtsSynthesizer(httpClient)
+    private val custom = CustomHttpTtsSynthesizer(httpClient, voiceProfileProvider)
 
     override suspend fun synthesizeChapter(
         chapterTitle: String,
@@ -136,7 +138,10 @@ internal class CompositeTtsSynthesizer(
         system.stopSpeaking()
     }
 
-    suspend fun querySystemVoices(): List<SystemTtsVoiceInfo> = system.queryInstalledChineseVoices()
+    suspend fun querySystemEngines(): List<SystemTtsEngineInfo> = system.queryInstalledEngines()
+
+    suspend fun querySystemVoices(enginePackage: String = ""): List<SystemTtsVoiceInfo> =
+        system.queryInstalledChineseVoices(enginePackage)
 
     private fun candidateOrder(settings: AudiobookTtsSettings): List<TtsEngineKind> {
         if (!settings.fallbackToSystemOnError) return listOf(settings.engine)

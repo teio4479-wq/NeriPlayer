@@ -37,9 +37,37 @@ enum class TtsEngineKind {
 @Serializable
 enum class CustomHttpPreset {
     OPENAI_COMPATIBLE,
+    FISH_SPEECH,
+    GPT_SOVITS,
+    SILICONFLOW_COSYVOICE,
     GENERIC_JSON_POST,
     GENERIC_GET
 }
+
+@Serializable
+enum class ImportedVoiceKind {
+    REFERENCE_AUDIO,
+    API_VOICE_PACK
+}
+
+@Serializable
+data class ImportedVoiceProfile(
+    val id: String,
+    val name: String,
+    val kind: ImportedVoiceKind = ImportedVoiceKind.REFERENCE_AUDIO,
+    val description: String = "",
+    val referenceAudioPath: String = "",
+    val referencePromptText: String = "",
+    val apiPreset: CustomHttpPreset = CustomHttpPreset.FISH_SPEECH,
+    val endpointUrl: String = "",
+    val apiKey: String = "",
+    val model: String = "",
+    val voiceIdOrSpeaker: String = "",
+    val headersRaw: String = "",
+    val bodyTemplate: String = "",
+    val audioFormat: String = "mp3",
+    val createdAtMs: Long = 0L
+)
 
 @Serializable
 data class CustomHttpTtsConfig(
@@ -56,8 +84,12 @@ data class CustomHttpTtsConfig(
 @Serializable
 data class AudiobookTtsSettings(
     val engine: TtsEngineKind = TtsEngineKind.EDGE_NEURAL,
-    val edgeVoiceId: String = "zh-CN-YunxiNeural",
+    val edgePresetId: String = "story_yunjian",
+    val edgeVoiceId: String = "zh-CN-YunjianNeural",
+    val systemEnginePackage: String = "",
     val systemVoiceName: String = "",
+    val selectedImportedVoiceId: String = "",
+    val storytellingPauseEnabled: Boolean = true,
     val speechRate: Float = 1.0f,
     val pitch: Float = 1.0f,
     val fallbackToSystemOnError: Boolean = true,
@@ -73,10 +105,18 @@ fun AudiobookTtsSettings.cacheSignature(): String {
         append(normalizedRate).append('|')
         append(normalizedPitch).append('|')
         when (engine) {
-            TtsEngineKind.EDGE_NEURAL -> append(edgeVoiceId)
+            TtsEngineKind.EDGE_NEURAL -> {
+                append(edgePresetId).append('|')
+                append(edgeVoiceId).append('|')
+                append(storytellingPauseEnabled)
+            }
             TtsEngineKind.GOOGLE_FREE -> append(edgeVoiceId)
-            TtsEngineKind.SYSTEM_ANDROID -> append(systemVoiceName)
+            TtsEngineKind.SYSTEM_ANDROID -> {
+                append(systemEnginePackage).append('|')
+                append(systemVoiceName)
+            }
             TtsEngineKind.CUSTOM_HTTP -> {
+                append(selectedImportedVoiceId).append('|')
                 append(customHttp.preset.name).append('|')
                 append(customHttp.endpointUrl.trim()).append('|')
                 append(customHttp.model.trim()).append('|')

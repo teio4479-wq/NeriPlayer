@@ -25,24 +25,36 @@ import kotlinx.coroutines.runBlocking
 import moe.ouom.neriplayer.audiobook.schema.SynthesizedAudioChapter
 import moe.ouom.neriplayer.common.logging.NPLogger
 import java.io.BufferedReader
+import java.io.EOFException
 import java.io.File
+import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketException
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.atomic.AtomicInteger
 
 internal class AudiobookLocalHttpServer(
     private val chapterResolver: suspend (bookId: String, chapterIndex: Int, signature: String) -> SynthesizedAudioChapter?
 ) {
     private val sessionToken: String = UUID.randomUUID().toString().replace("-", "")
-    private val executor: ExecutorService = Executors.newCachedThreadPool()
+    private val threadCounter = AtomicInteger(1)
+    private val executor: ExecutorService = Executors.newCachedThreadPool(
+        ThreadFactory { runnable ->
+            Thread(runnable, "AudiobookHttp-${threadCounter.getAndIncrement()}").apply {
+                isDaemon = true
+            }
+        }
+    )
 
     @Volatile
     private var serverSocket: ServerSocket? = null
@@ -81,21 +93,32 @@ internal class AudiobookLocalHttpServer(
     }
 
     private fun handleClient(client: Socket) {
-        client.use { socket ->
-            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII))
-            val requestLine = reader.readLine() ?: return
-            val headers = readHeaders(reader)
-            val parts = requestLine.split(' ')
-            if (parts.size < 2) {
-                writeStatus(socket.getOutputStream(), "400 Bad Request")
-                return
+        try {
+            client.use { socket ->
+                socket.soTimeout = 30_000
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII))
+                val requestLine = reader.readLine() ?: return
+                val headers = readHeaders(reader)
+                val parts = requestLine.split(' ')
+                if (parts.size < 2) {
+                    writeStatus(socket.getOutputStream(), "400 Bad Request")
+                    return
+                }
+                val method = parts[0].uppercase()
+                if (method != "GET" && method != "HEAD") {
+                    writeStatus(socket.getOutputStream(), "405 Method Not Allowed")
+                    return
+                }
+                serveAudioRequest(socket.getOutputStream(), method, parts[1], headers["range"])
             }
-            val method = parts[0].uppercase()
-            if (method != "GET" && method != "HEAD") {
-                writeStatus(socket.getOutputStream(), "405 Method Not Allowed")
-                return
-            }
-            serveAudioRequest(socket.getOutputStream(), method, parts[1], headers["range"])
+        } catch (_: SocketException) {
+            // ExoPlayer seeking/pausing/switching closes client sockets mid-transfer; normal and non-fatal.
+        } catch (_: EOFException) {
+            // Client closed connection before transfer completed.
+        } catch (_: IOException) {
+            // Ignore transient loopback stream disconnect errors.
+        } catch (t: Throwable) {
+            NPLogger.e("NERI-AudiobookHTTP", "Unexpected error serving local audiobook audio", t)
         }
     }
 
@@ -223,7 +246,9 @@ internal class AudiobookLocalHttpServer(
     }
 
     private fun writeStatus(out: OutputStream, status: String) {
-        out.write("HTTP/1.1 $status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
-        out.flush()
+        runCatching {
+            out.write("HTTP/1.1 $status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+            out.flush()
+        }
     }
 }

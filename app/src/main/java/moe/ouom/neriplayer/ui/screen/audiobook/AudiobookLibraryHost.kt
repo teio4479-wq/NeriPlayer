@@ -50,6 +50,7 @@ import moe.ouom.neriplayer.audiobook.playback.AudiobookPlaybackLauncher
 import moe.ouom.neriplayer.audiobook.schema.AudiobookRecord
 import moe.ouom.neriplayer.audiobook.schema.AudiobookTtsSettings
 import moe.ouom.neriplayer.audiobook.schema.EdgeVoiceCatalog
+import moe.ouom.neriplayer.audiobook.schema.ImportedVoiceProfile
 import moe.ouom.neriplayer.audiobook.schema.TtsEngineKind
 import moe.ouom.neriplayer.ui.feedback.NeriSnackbarHost
 import moe.ouom.neriplayer.ui.feedback.showNeriSnackbar
@@ -63,6 +64,7 @@ fun AudiobookLibraryHost(
     val launcher = remember(context) { AudiobookPlaybackLauncher.getInstance(context) }
     val books by launcher.repository.booksFlow.collectAsStateWithLifecycle()
     val ttsSettings by launcher.ttsPrefs.settingsFlow.collectAsStateWithLifecycle()
+    val importedProfiles by launcher.voiceLibrary.profilesFlow.collectAsStateWithLifecycle()
     val synthesisStatus by launcher.synthesisStatusFlow.collectAsStateWithLifecycle()
 
     val shelfListState = rememberLazyListState()
@@ -159,8 +161,8 @@ fun AudiobookLibraryHost(
         }
     }
 
-    val currentVoiceSummary = remember(ttsSettings, context) {
-        resolveVoiceSummary(context, ttsSettings)
+    val currentVoiceSummary = remember(ttsSettings, importedProfiles, context) {
+        resolveAudiobookVoiceLabel(context, ttsSettings, importedProfiles)
     }
 
     fun launchPlayback(bookId: String, chapterIndex: Int, resumePosMs: Long = 0L) {
@@ -228,16 +230,24 @@ fun AudiobookLibraryHost(
     }
 }
 
-private fun resolveVoiceSummary(
+internal fun resolveAudiobookVoiceLabel(
     context: android.content.Context,
-    settings: AudiobookTtsSettings
+    settings: AudiobookTtsSettings,
+    importedProfiles: List<ImportedVoiceProfile> = emptyList()
 ): String = when (settings.engine) {
-    TtsEngineKind.EDGE_NEURAL -> EdgeVoiceCatalog.findPreset(settings.edgeVoiceId).displayName
+    TtsEngineKind.EDGE_NEURAL -> EdgeVoiceCatalog.findByPresetOrVoiceId(
+        settings.edgePresetId,
+        settings.edgeVoiceId
+    ).displayName
     TtsEngineKind.GOOGLE_FREE -> context.getString(AppR.string.audiobook_tts_engine_google)
     TtsEngineKind.SYSTEM_ANDROID -> settings.systemVoiceName.ifBlank {
         context.getString(AppR.string.audiobook_tts_engine_system)
     }
-    TtsEngineKind.CUSTOM_HTTP -> settings.customHttp.voice.ifBlank {
-        context.getString(AppR.string.audiobook_tts_engine_custom)
+    TtsEngineKind.CUSTOM_HTTP -> {
+        val profile = importedProfiles.firstOrNull { it.id == settings.selectedImportedVoiceId }
+        profile?.name?.takeIf { it.isNotBlank() }
+            ?: settings.customHttp.voice.ifBlank {
+                context.getString(AppR.string.audiobook_tts_engine_custom)
+            }
     }
 }

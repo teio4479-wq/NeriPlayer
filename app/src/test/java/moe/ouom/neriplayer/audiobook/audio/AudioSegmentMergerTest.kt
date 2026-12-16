@@ -53,6 +53,22 @@ class AudioSegmentMergerTest {
         }
     }
 
+    @Test
+    fun `builds valid 24khz 48kbps mpeg2 silence frames matching ms target`() {
+        assertEquals(0, AudioSegmentMerger.buildSilenceMp324k48kMono(0).size)
+
+        // 504ms = 21 frames * 24ms; each frame is 144 bytes -> 3024 bytes.
+        val silence = AudioSegmentMerger.buildSilenceMp324k48kMono(504)
+        assertEquals(21 * 144, silence.size)
+        for (frameIndex in 0 until 21) {
+            val base = frameIndex * 144
+            assertEquals(0xFF.toByte(), silence[base])
+            assertEquals(0xF3.toByte(), silence[base + 1])
+            assertEquals(0x64.toByte(), silence[base + 2])
+            assertEquals(0xC4.toByte(), silence[base + 3])
+        }
+    }
+
     private fun buildTestWav(sampleRate: Int, byteRate: Int, pcm: ByteArray): ByteArray {
         val buf = ByteBuffer.allocate(44 + pcm.size).order(ByteOrder.LITTLE_ENDIAN)
         buf.put("RIFF".toByteArray())

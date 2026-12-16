@@ -2,10 +2,15 @@ package moe.ouom.neriplayer.audiobook.tts
 
 import moe.ouom.neriplayer.audiobook.audio.LrcTimelineBuilder
 import moe.ouom.neriplayer.audiobook.audio.TimedTextLine
+import moe.ouom.neriplayer.audiobook.schema.AudiobookTtsSettings
+import moe.ouom.neriplayer.audiobook.schema.EdgeVoiceCatalog
+import moe.ouom.neriplayer.audiobook.schema.TtsEngineKind
+import moe.ouom.neriplayer.audiobook.schema.cacheSignature
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -132,5 +137,57 @@ class EdgeTtsProtocolTest {
         assertFalse(GoogleTranslateTtsSynthesizer.isValidAudioPayload("text/html", fakeMp3))
         assertFalse(GoogleTranslateTtsSynthesizer.isValidAudioPayload("audio/mpeg", htmlErr))
         assertFalse(GoogleTranslateTtsSynthesizer.isValidAudioPayload("application/json", jsonErr))
+    }
+
+    @Test
+    fun `applies storytelling prosody offsets and clamps extreme ssml bounds`() {
+        val storySsml = EdgeTtsProtocol.buildSsmlMessage(
+            requestId = "req2",
+            voiceId = "zh-TW-YunJheNeural",
+            rate = 1.0f,
+            pitch = 1.0f,
+            text = "话分两头，且听下回分解。",
+            nowMillis = 1_700_000_000_000L,
+            pitchOffsetHz = -8,
+            rateOffsetPercent = -4,
+            localeHint = "zh-TW"
+        )
+        assertTrue(storySsml.contains("xml:lang='zh-TW'"))
+        assertTrue(storySsml.contains("rate='-4%'"))
+        assertTrue(storySsml.contains("pitch='-8Hz'"))
+
+        val clampedSsml = EdgeTtsProtocol.buildSsmlMessage(
+            requestId = "req3",
+            voiceId = "en-US-BrianMultilingualNeural",
+            rate = 0.5f,
+            pitch = 0.5f,
+            text = "测试极值钳位",
+            nowMillis = 1_700_000_000_000L,
+            pitchOffsetHz = -20,
+            rateOffsetPercent = -20,
+            localeHint = "zh-CN"
+        )
+        assertTrue(clampedSsml.contains("xml:lang='zh-CN'"))
+        assertTrue(clampedSsml.contains("rate='-50%'"))
+        assertTrue(clampedSsml.contains("pitch='-30Hz'"))
+    }
+
+    @Test
+    fun `resolves storytelling catalog presets and differentiates cache signatures`() {
+        val pingShu = EdgeVoiceCatalog.findByPresetOrVoiceId("story_yunjian", "zh-CN-YunjianNeural")
+        assertEquals("story_yunjian", pingShu.presetId)
+        assertEquals(-10, pingShu.pitchOffsetHz)
+
+        val fallbackByVoice = EdgeVoiceCatalog.findByPresetOrVoiceId("story_yunjian", "zh-CN-XiaoyiNeural")
+        assertEquals("zh-CN-XiaoyiNeural", fallbackByVoice.id)
+
+        val s1 = AudiobookTtsSettings(edgePresetId = "story_yunjian", edgeVoiceId = "zh-CN-YunjianNeural")
+        val s2 = s1.copy(storytellingPauseEnabled = false)
+        val s3 = s1.copy(engine = TtsEngineKind.CUSTOM_HTTP, selectedImportedVoiceId = "voice_01")
+        val s4 = s1.copy(engine = TtsEngineKind.SYSTEM_ANDROID, systemEnginePackage = "com.example.multitts")
+
+        assertNotEquals(s1.cacheSignature(), s2.cacheSignature())
+        assertNotEquals(s1.cacheSignature(), s3.cacheSignature())
+        assertNotEquals(s1.cacheSignature(), s4.cacheSignature())
     }
 }

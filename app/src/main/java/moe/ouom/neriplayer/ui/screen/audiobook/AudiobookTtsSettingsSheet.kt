@@ -21,6 +21,7 @@ package moe.ouom.neriplayer.ui.screen.audiobook
  * If not, see <https://www.gnu.org/licenses/>.
  */
 
+import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -43,7 +44,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -68,9 +68,10 @@ import kotlinx.coroutines.launch
 import moe.ouom.neriplayer.R as AppR
 import moe.ouom.neriplayer.audiobook.playback.AudiobookPlaybackLauncher
 import moe.ouom.neriplayer.audiobook.schema.AudiobookTtsSettings
-import moe.ouom.neriplayer.audiobook.schema.CustomHttpPreset
 import moe.ouom.neriplayer.audiobook.schema.EdgeVoiceCatalog
+import moe.ouom.neriplayer.audiobook.schema.EdgeVoiceCategory
 import moe.ouom.neriplayer.audiobook.schema.TtsEngineKind
+import moe.ouom.neriplayer.audiobook.tts.SystemTtsEngineInfo
 import moe.ouom.neriplayer.audiobook.tts.SystemTtsVoiceInfo
 import moe.ouom.neriplayer.common.format.formatFileSize
 import moe.ouom.neriplayer.ui.component.overlay.DensityScaledModalBottomSheet as ModalBottomSheet
@@ -91,14 +92,24 @@ internal fun AudiobookTtsSettingsSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var draft by remember(currentSettings) { mutableStateOf(currentSettings) }
+    var systemEngines by remember { mutableStateOf<List<SystemTtsEngineInfo>>(emptyList()) }
     var systemVoices by remember { mutableStateOf<List<SystemTtsVoiceInfo>>(emptyList()) }
     var isPreviewing by remember { mutableStateOf(false) }
+    var isApplying by remember { mutableStateOf(false) }
     var previewFeedback by remember { mutableStateOf<SheetPreviewFeedback?>(null) }
     var cacheBytes by remember { mutableStateOf(launcher.repository.calculateCacheSizeBytes()) }
     val isPlayingAudio by launcher.isPreviewPlayingFlow.collectAsStateWithLifecycle()
+    val importedProfiles by launcher.voiceLibrary.profilesFlow.collectAsStateWithLifecycle()
 
-    LaunchedEffect(Unit) {
-        systemVoices = launcher.querySystemVoices()
+    LaunchedEffect(draft.engine) {
+        if (draft.engine == TtsEngineKind.SYSTEM_ANDROID) {
+            systemEngines = launcher.querySystemEngines()
+        }
+    }
+    LaunchedEffect(draft.engine, draft.systemEnginePackage) {
+        if (draft.engine == TtsEngineKind.SYSTEM_ANDROID) {
+            systemVoices = launcher.querySystemVoices(draft.systemEnginePackage)
+        }
     }
 
     fun triggerPreview(settingsToTest: AudiobookTtsSettings) {
@@ -157,11 +168,21 @@ internal fun AudiobookTtsSettingsSheet(
 
             when (draft.engine) {
                 TtsEngineKind.EDGE_NEURAL -> EdgeVoicesSection(
+                    selectedPresetId = draft.edgePresetId,
                     selectedVoiceId = draft.edgeVoiceId,
                     isPreviewing = isPreviewing,
-                    onSelectVoice = { draft = draft.copy(edgeVoiceId = it) },
-                    onPreviewVoice = { voiceId ->
-                        val updated = draft.copy(engine = TtsEngineKind.EDGE_NEURAL, edgeVoiceId = voiceId)
+                    onSelectPreset = { preset ->
+                        draft = draft.copy(
+                            edgePresetId = preset.presetId,
+                            edgeVoiceId = preset.id
+                        )
+                    },
+                    onPreviewPreset = { preset ->
+                        val updated = draft.copy(
+                            engine = TtsEngineKind.EDGE_NEURAL,
+                            edgePresetId = preset.presetId,
+                            edgeVoiceId = preset.id
+                        )
                         draft = updated
                         triggerPreview(updated)
                     }
@@ -171,17 +192,37 @@ internal fun AudiobookTtsSettingsSheet(
                     onPreview = { triggerPreview(draft.copy(engine = TtsEngineKind.GOOGLE_FREE)) }
                 )
                 TtsEngineKind.SYSTEM_ANDROID -> SystemVoicesSection(
+                    engines = systemEngines,
+                    selectedEnginePackage = draft.systemEnginePackage,
                     voices = systemVoices,
                     selectedVoiceName = draft.systemVoiceName,
                     isPreviewing = isPreviewing,
+                    onSelectEngine = { pkg ->
+                        draft = draft.copy(systemEnginePackage = pkg, systemVoiceName = "")
+                    },
                     onSelectVoice = { draft = draft.copy(systemVoiceName = it) },
+                    onOpenSystemTtsSettings = {
+                        runCatching {
+                            val intent = Intent("com.android.settings.TTS_SETTINGS")
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(intent)
+                        }.onFailure { err ->
+                            onMessage("无法打开系统 TTS 设置: ${err.message}")
+                        }
+                    },
                     onPreview = { triggerPreview(draft) }
                 )
-                TtsEngineKind.CUSTOM_HTTP -> CustomHttpConfigSection(
+                TtsEngineKind.CUSTOM_HTTP -> AudiobookCustomVoiceSection(
+                    launcher = launcher,
                     settings = draft,
+                    importedProfiles = importedProfiles,
                     isPreviewing = isPreviewing,
                     onUpdate = { draft = it },
-                    onPreview = { triggerPreview(draft) }
+                    onPreview = { settingsToTest -> triggerPreview(settingsToTest) },
+                    onFeedback = { message, isError ->
+                        previewFeedback = SheetPreviewFeedback(message = message, isError = isError)
+                        onMessage(message)
+                    }
                 )
             }
 
@@ -203,14 +244,27 @@ internal fun AudiobookTtsSettingsSheet(
             )
 
             Button(
+                enabled = !isApplying,
                 onClick = {
                     launcher.stopPreview()
-                    launcher.ttsPrefs.update { draft }
-                    onDismiss()
+                    scope.launch {
+                        isApplying = true
+                        runCatching {
+                            launcher.applySettingsAndReloadIfPlaying(draft)
+                        }.onFailure { err ->
+                            onMessage(err.message ?: "应用设置失败")
+                        }
+                        isApplying = false
+                        onDismiss()
+                    }
                 },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(stringResource(AppR.string.audiobook_tts_save_close))
+                if (isApplying) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Text(stringResource(AppR.string.audiobook_tts_save_close))
+                }
             }
             Spacer(modifier = Modifier.height(16.dp))
         }
@@ -303,7 +357,7 @@ private fun EngineSelectorRow(
             FilterChip(
                 selected = selected == TtsEngineKind.CUSTOM_HTTP,
                 onClick = { onSelect(TtsEngineKind.CUSTOM_HTTP) },
-                label = { Text(stringResource(AppR.string.audiobook_tts_engine_custom)) }
+                label = { Text(stringResource(AppR.string.audiobook_tts_custom_tab_title)) }
             )
         }
     }
@@ -335,16 +389,42 @@ private fun GoogleFreeSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EdgeVoicesSection(
+    selectedPresetId: String,
     selectedVoiceId: String,
     isPreviewing: Boolean,
-    onSelectVoice: (String) -> Unit,
-    onPreviewVoice: (String) -> Unit
+    onSelectPreset: (moe.ouom.neriplayer.audiobook.schema.EdgeVoicePreset) -> Unit,
+    onPreviewPreset: (moe.ouom.neriplayer.audiobook.schema.EdgeVoicePreset) -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        EdgeVoiceCatalog.classicPresets.forEach { preset ->
-            val isSelected = preset.id == selectedVoiceId
+    val activePreset = remember(selectedPresetId, selectedVoiceId) {
+        EdgeVoiceCatalog.findByPresetOrVoiceId(selectedPresetId, selectedVoiceId)
+    }
+    var selectedCategory by remember(activePreset.category) { mutableStateOf(activePreset.category) }
+    val presets = remember(selectedCategory) { EdgeVoiceCatalog.presetsByCategory(selectedCategory) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            EdgeVoiceCategory.entries.forEach { category ->
+                val labelRes = when (category) {
+                    EdgeVoiceCategory.STORYTELLING -> AppR.string.audiobook_tts_category_storytelling
+                    EdgeVoiceCategory.MULTILINGUAL_HD -> AppR.string.audiobook_tts_category_hd
+                    EdgeVoiceCategory.CLASSIC_CN -> AppR.string.audiobook_tts_category_classic
+                }
+                FilterChip(
+                    selected = selectedCategory == category,
+                    onClick = { selectedCategory = category },
+                    label = { Text(stringResource(labelRes)) }
+                )
+            }
+        }
+        presets.forEach { preset ->
+            val isSelected = preset.presetId == activePreset.presetId
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = if (isSelected) {
@@ -354,13 +434,13 @@ private fun EdgeVoicesSection(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onSelectVoice(preset.id) }
+                    .clickable { onSelectPreset(preset) }
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    RadioButton(selected = isSelected, onClick = { onSelectVoice(preset.id) })
+                    RadioButton(selected = isSelected, onClick = { onSelectPreset(preset) })
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "${preset.displayName} · ${preset.genderLabel}",
@@ -375,7 +455,7 @@ private fun EdgeVoicesSection(
                     }
                     TextButton(
                         enabled = !isPreviewing,
-                        onClick = { onPreviewVoice(preset.id) }
+                        onClick = { onPreviewPreset(preset) }
                     ) {
                         Text(stringResource(AppR.string.audiobook_tts_preview_btn))
                     }
@@ -385,28 +465,58 @@ private fun EdgeVoicesSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SystemVoicesSection(
+    engines: List<SystemTtsEngineInfo>,
+    selectedEnginePackage: String,
     voices: List<SystemTtsVoiceInfo>,
     selectedVoiceName: String,
     isPreviewing: Boolean,
+    onSelectEngine: (String) -> Unit,
     onSelectVoice: (String) -> Unit,
+    onOpenSystemTtsSettings: () -> Unit,
     onPreview: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = stringResource(AppR.string.audiobook_tts_system_engine_label),
+            style = MaterialTheme.typography.labelLarge
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            FilterChip(
+                selected = selectedEnginePackage.isBlank(),
+                onClick = { onSelectEngine("") },
+                label = { Text(stringResource(AppR.string.audiobook_tts_system_engine_default)) }
+            )
+            engines.forEach { engine ->
+                FilterChip(
+                    selected = selectedEnginePackage == engine.packageName,
+                    onClick = { onSelectEngine(engine.packageName) },
+                    label = { Text(engine.label) }
+                )
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = stringResource(AppR.string.audiobook_tts_system_voices_title),
-                style = MaterialTheme.typography.labelLarge
-            )
+            OutlinedButton(onClick = onOpenSystemTtsSettings) {
+                Text(stringResource(AppR.string.audiobook_tts_open_system_settings))
+            }
             OutlinedButton(enabled = !isPreviewing, onClick = onPreview) {
                 Text(stringResource(AppR.string.audiobook_tts_preview_btn))
             }
         }
+        Text(
+            text = stringResource(AppR.string.audiobook_tts_system_voices_title),
+            style = MaterialTheme.typography.labelLarge
+        )
         if (voices.isEmpty()) {
             Text(
                 text = stringResource(AppR.string.audiobook_tts_system_voices_empty),
@@ -436,88 +546,6 @@ private fun SystemVoicesSection(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun CustomHttpConfigSection(
-    settings: AudiobookTtsSettings,
-    isPreviewing: Boolean,
-    onUpdate: (AudiobookTtsSettings) -> Unit,
-    onPreview: () -> Unit
-) {
-    val cfg = settings.customHttp
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = stringResource(AppR.string.audiobook_tts_custom_preset_label),
-            style = MaterialTheme.typography.labelLarge
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = cfg.preset == CustomHttpPreset.OPENAI_COMPATIBLE,
-                onClick = { onUpdate(settings.copy(customHttp = cfg.copy(preset = CustomHttpPreset.OPENAI_COMPATIBLE))) },
-                label = { Text(stringResource(AppR.string.audiobook_tts_custom_openai)) }
-            )
-            FilterChip(
-                selected = cfg.preset == CustomHttpPreset.GENERIC_JSON_POST,
-                onClick = { onUpdate(settings.copy(customHttp = cfg.copy(preset = CustomHttpPreset.GENERIC_JSON_POST))) },
-                label = { Text(stringResource(AppR.string.audiobook_tts_custom_post)) }
-            )
-            FilterChip(
-                selected = cfg.preset == CustomHttpPreset.GENERIC_GET,
-                onClick = { onUpdate(settings.copy(customHttp = cfg.copy(preset = CustomHttpPreset.GENERIC_GET))) },
-                label = { Text(stringResource(AppR.string.audiobook_tts_custom_get)) }
-            )
-        }
-        OutlinedTextField(
-            value = cfg.endpointUrl,
-            onValueChange = { onUpdate(settings.copy(customHttp = cfg.copy(endpointUrl = it))) },
-            label = { Text(stringResource(AppR.string.audiobook_tts_custom_endpoint)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = cfg.apiKey,
-            onValueChange = { onUpdate(settings.copy(customHttp = cfg.copy(apiKey = it))) },
-            label = { Text(stringResource(AppR.string.audiobook_tts_custom_apikey)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = cfg.model,
-                onValueChange = { onUpdate(settings.copy(customHttp = cfg.copy(model = it))) },
-                label = { Text(stringResource(AppR.string.audiobook_tts_custom_model)) },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
-            OutlinedTextField(
-                value = cfg.voice,
-                onValueChange = { onUpdate(settings.copy(customHttp = cfg.copy(voice = it))) },
-                label = { Text(stringResource(AppR.string.audiobook_tts_custom_voice)) },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
-        }
-        OutlinedTextField(
-            value = cfg.headersRaw,
-            onValueChange = { onUpdate(settings.copy(customHttp = cfg.copy(headersRaw = it))) },
-            label = { Text(stringResource(AppR.string.audiobook_tts_custom_headers)) },
-            minLines = 2,
-            modifier = Modifier.fillMaxWidth()
-        )
-        if (cfg.preset == CustomHttpPreset.GENERIC_JSON_POST) {
-            OutlinedTextField(
-                value = cfg.bodyTemplate,
-                onValueChange = { onUpdate(settings.copy(customHttp = cfg.copy(bodyTemplate = it))) },
-                label = { Text(stringResource(AppR.string.audiobook_tts_custom_body)) },
-                minLines = 2,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-        OutlinedButton(enabled = !isPreviewing, onClick = onPreview) {
-            Text(stringResource(AppR.string.audiobook_tts_preview_btn))
         }
     }
 }
@@ -557,6 +585,21 @@ private fun TtsSwitchAndCacheSection(
     onClearCache: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = stringResource(AppR.string.audiobook_tts_breathing_pause_switch),
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f)
+            )
+            Switch(
+                checked = settings.storytellingPauseEnabled,
+                onCheckedChange = { onUpdate(settings.copy(storytellingPauseEnabled = it)) }
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
