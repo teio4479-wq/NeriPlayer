@@ -1,5 +1,19 @@
 [English](./README_EN.md) | [中文](./README.md) | [Türkçe](./README_TR.md)
 
+> [!IMPORTANT]
+> **NeriPlayer 有声小说增强版（个人修改 Fork · 遵循 GPL-3.0 开源协议）**
+>
+> 本仓库是 [cwuom/NeriPlayer](https://github.com/cwuom/NeriPlayer) 的功能增强分支，在完整保留原作者优雅的多平台音源、Media3 播放引擎与歌词体验的基础上，**专门新增了「本地小说导入 + AI 经典说书朗读」功能**。
+>
+> - ⬇️ **直接下载本版 APK（优先推荐）**：[**点击下载 `NeriPlayer-Audiobook-Preview-debug.apk`**](https://github.com/teio4479-wq/NeriPlayer/releases/download/audiobook-preview/NeriPlayer-Audiobook-Preview-debug.apk) ｜ [查看 Releases 发布页](https://github.com/teio4479-wq/NeriPlayer/releases/latest)
+> - 📱 **双版本独立共存**：本版使用调试包名 `moe.ouom.neriplayer.debug`，可与原作者原版 NeriPlayer 同时安装在手机上，互不覆盖数据。
+> - ✨ **本 Fork 新增核心能力**：
+>   1. **多格式小说导入与批量扫描**：支持 TXT / EPUB / 文字版 PDF / DOCX / MD / HTML 导入及文件夹扫描（兼容无后缀文件名），自动分章解析。
+>   2. **经典说书 AI 音色 & 句间停顿**：内置「云健 · 评书先生」「云扬 · 沉稳播讲」「云哲 · 古风说书」「云龙 · 粤语说书」及新一代高清大模型声线（支持开关说书句间呼吸停顿）。
+>   3. **播放中实时换声（无缝续播）**：全屏播放页顶部悬浮音色胶囊，听书途中随时切换音色、语速或音调，按当前进度比例无缝接续。
+>   4. **自定义音色与第三方离线引擎**：支持导入本地音频样本（对接 Fish Speech / GPT-SoVITS / CosyVoice）、JSON 音色包，及切换 MultiTTS / Sherpa 等本机已安装第三方 TTS 引擎。
+> - 🙏 **致敬原作者**：核心播放器与音频底层由原作者 **[cwuom](https://github.com/cwuom)** 及 NeriPlayer 社区开发者打造。如不需要有声小说功能、只需原版稳定发布版，请前往 [上游原版 Releases](https://github.com/cwuom/NeriPlayer/releases/latest)。
+
 <h1 align="center">NeriPlayer (音理音理!)</h1>
 
 <div align="center">
@@ -213,9 +227,15 @@ NeriPlayer 是基于 **Jetpack Compose + Media3** 的原生 Android 音频播放
 
 ## 快速体验 / Getting Started
 
-### a. 下载稳定版（推荐）
+### 0. 下载本 Fork「有声小说增强版」（本仓库优先推荐）
 
-在[最新稳定版](https://github.com/cwuom/NeriPlayer/releases/latest)页面下载适合设备架构的 APK。
+- **直接下载安装包**：[**NeriPlayer-Audiobook-Preview-debug.apk**](https://github.com/teio4479-wq/NeriPlayer/releases/download/audiobook-preview/NeriPlayer-Audiobook-Preview-debug.apk)（来自本仓库 [Latest Release](https://github.com/teio4479-wq/NeriPlayer/releases/latest)）
+- **源码分支**：默认分支 `feat/audiobook-tts`，按 GPL-3.0 协议完整公开全部修改源码；原版代码同步备份在 `master` 分支。
+- **使用说明**：安装后切换到下方导航 **资源库 → 有声小说**，即可导入本地小说或扫描文件夹，点左下角 AI 音色设置试听/切换说书音色、自定义音色与语速。
+
+### a. 下载上游原版稳定版（不含本 Fork 有声小说功能）
+
+如需原作者维护的原版正式发布版本，可前往上游仓库的[最新稳定版](https://github.com/cwuom/NeriPlayer/releases/latest)页面下载适合设备架构的 APK。
 
 | APK 架构 (ABI) | 适用设备 |
 | :--- | :--- |

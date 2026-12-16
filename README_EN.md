@@ -1,5 +1,19 @@
 [English](./README_EN.md) | [中文](./README.md) | [Türkçe](./README_TR.md)
 
+> [!IMPORTANT]
+> **NeriPlayer Audiobook Edition (Personal Fork · GPL-3.0)**
+>
+> This repository is a feature fork of [cwuom/NeriPlayer](https://github.com/cwuom/NeriPlayer). While preserving the upstream Media3 engine, multi-source audio, and word-synced lyrics, **this fork focuses on local novel import and AI storytelling TTS playback**.
+>
+> - ⬇️ **Direct APK Download (Primary for this fork)**: [**Download `NeriPlayer-Audiobook-Preview-debug.apk`**](https://github.com/teio4479-wq/NeriPlayer/releases/download/audiobook-preview/NeriPlayer-Audiobook-Preview-debug.apk) | [View Releases](https://github.com/teio4479-wq/NeriPlayer/releases/latest)
+> - 📱 **Coexists with upstream**: Uses package ID `moe.ouom.neriplayer.debug`, so it can be installed alongside the original NeriPlayer without overwriting your data.
+> - ✨ **Added Audiobook Features**:
+>   1. **Multi-Format Novel Import & Folder Scanning**: Supports TXT, EPUB, text-based PDF, DOCX, Markdown, and HTML (including extensionless files) with automatic chapter splitting.
+>   2. **Classic Storytelling Voices & Breath Pauses**: Curated Edge Neural storytelling presets and multilingual HD voices with optional natural inter-paragraph pauses.
+>   3. **Live Voice Switching**: Floating voice pill inside the Now Playing screen lets you switch voices, rate, or pitch mid-chapter while preserving reading progress.
+>   4. **Custom Voice & Third-Party Engine Support**: Import local audio reference samples (Fish Speech / GPT-SoVITS / CosyVoice), JSON voice packs, or select installed Android TTS engines (such as MultiTTS / SherpaTTS).
+> - 🙏 **Upstream Attribution**: All core player architecture belongs to original author **[cwuom](https://github.com/cwuom)** and NeriPlayer contributors. If you only want the unmodified original release, see [Upstream Releases](https://github.com/cwuom/NeriPlayer/releases/latest).
+
 <h1 align="center">NeriPlayer</h1>
 
 <div align="center">
@@ -213,9 +227,14 @@ See the [API contract](docs/music-server-api.md) for protocol and client behavio
 
 ## Getting Started
 
-### a. Download the stable release (recommended)
+### 0. Download this Fork's Audiobook Edition (Recommended for this repo)
 
-Download the APK for your device architecture from the [latest stable release](https://github.com/cwuom/NeriPlayer/releases/latest).
+- **Direct APK**: [**NeriPlayer-Audiobook-Preview-debug.apk**](https://github.com/teio4479-wq/NeriPlayer/releases/download/audiobook-preview/NeriPlayer-Audiobook-Preview-debug.apk) (from [Latest Release](https://github.com/teio4479-wq/NeriPlayer/releases/latest))
+- **Source branch**: Default branch `feat/audiobook-tts` (full modified source published under GPL-3.0; clean upstream mirror preserved on `master`).
+
+### a. Download the upstream stable release (without Audiobook TTS)
+
+For the original unmodified app by `cwuom`, download the APK for your device architecture from the [upstream latest stable release](https://github.com/cwuom/NeriPlayer/releases/latest).
 
 | APK Architecture (ABI) | Target Devices |
 | :--- | :--- |

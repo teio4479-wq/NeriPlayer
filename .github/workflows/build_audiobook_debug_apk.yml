@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - feat/audiobook-tts
+    paths-ignore:
+      - 'README*.md'
   workflow_dispatch:
 
 permissions:
@@ -67,14 +69,17 @@ jobs:
 
           notes_file="build/release-audiobook/release-notes.md"
           cat <<'EOF' > "$notes_file"
-          > 本版本为基于 [cwuom/NeriPlayer](https://github.com/cwuom/NeriPlayer) 的个人自用 Fork 实验构建（严格遵守 **GPL-3.0** 协议），新增多格式小说原件导入与 AI 语音有声朗读功能。
-          > 包名为 `moe.ouom.neriplayer.debug`，可与原版正式版 NeriPlayer 独立共存，不会覆盖原有数据。
+          > 本版本为基于 [cwuom/NeriPlayer](https://github.com/cwuom/NeriPlayer) 的个人有声小说增强 Fork（严格遵守 **GPL-3.0** 协议公开源码与修改），核心播放引擎与多音源能力归功于原作者 **cwuom** 及上游社区。
+          > 安装包采用独立包名 `moe.ouom.neriplayer.debug`，可与原版正式版 NeriPlayer 同时安装共存，互不影响数据。
 
-          ### 新增体验要点 (v2 修复版)
-          - **修复并升级微软 Edge TTS v2 协议**：更新 DRM 令牌算法与服务器时钟校准，恢复云希、晓晓、云健、云扬等经典中文 AI 音色试听与章节朗读
-          - **新增免配置 Google 在线备用源与系统离线 TTS 主线程引擎修复**：主引擎异常或离线时自动三级容错，试听使用 FileDescriptor 并内置直观状态栏反馈
-          - **新增「扫描文件夹」批量导入小说 & 魔数自动识别**：一键递归扫描目录中的 TXT/EPUB/PDF/DOCX/MD/HTML 小说文件，兼容无后缀文件名
-          - **修复本地回环播放被代理拦截及切歌异常**：复用 Media3 后台播放、倍速、定时关闭与歌词页实时同步高亮/点击段落跳转
+          ### 直接下载安装包
+          - **Android Debug APK**：点击下方 Assets 中的 `NeriPlayer-Audiobook-Preview-debug.apk` 直接下载安装（若手机已有旧测试版且提示签名冲突，请先卸载旧测试版）。
+
+          ### 核心新增与优化要点（v3 增强版）
+          - **播放稳定性全面加固**：修复本地回环音频流断连异常、大部头小说队列构建主线程阻塞及章节列表滚动卡顿问题；补齐协程异常防护与系统 TTS 断连自动重建
+          - **听书途中实时换声**：全屏播放页顶部新增悬浮音色切换胶囊，听书过程随时换音色、调语速或音调，按当前进度比例无缝续播
+          - **经典说书演播音色 + 呼吸停顿**：新增「云健 · 评书先生」「云扬 · 沉稳播讲」「云哲 · 古风说书」「云龙 · 港风粤语说书」及高清多语大模型声线，并支持在章节段落间插入自然 MP3 停顿静音帧
+          - **自定义音色导入 & 第三方离线 TTS**：支持导入本地音频参考样本（兼容 Fish Speech / GPT-SoVITS / CosyVoice）、JSON 音色配置包，以及切换 MultiTTS / Sherpa 等手机本机已安装第三方语音引擎
           EOF
 
           if gh release view audiobook-preview --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -85,14 +90,17 @@ jobs:
               --clobber
             gh release edit audiobook-preview \
               --repo "$GITHUB_REPOSITORY" \
+              --prerelease=false \
+              --latest \
+              --title "NeriPlayer 有声小说增强版 (Audiobook Edition)" \
               --notes-file "$notes_file"
           else
             gh release create audiobook-preview \
               "$out_apk" \
               build/release-audiobook/SHA256SUMS.txt \
               --repo "$GITHUB_REPOSITORY" \
-              --prerelease \
+              --latest \
               --target feat/audiobook-tts \
-              --title "NeriPlayer Audiobook Preview (有声小说实验版)" \
+              --title "NeriPlayer 有声小说增强版 (Audiobook Edition)" \
               --notes-file "$notes_file"
           fi
